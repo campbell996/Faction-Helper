@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Faction Helper
 // @namespace    https://www.torn.com/
-// @version      1.7.19
+// @version      1.7.21
 // @description  Faction scanner with 1-12 month rolling presets plus temporary Custom scans, Basic/Fast or detailed war-data modes, a rolling 12-month master local data cache, optional accurate per-chain reports, a separate faction-members panel, per-member war/chain/OC/Xanax stats, themed panels, and Torn faction integration.
 // @author       BackFromTheDead Gaming
 // @match        https://www.torn.com/*
@@ -18,7 +18,7 @@
 
     const APP = {
         name: 'Faction Helper',
-        version: '1.7.19',
+        version: '1.7.21',
         keyStorage: 'bftd_fws_api_key_v1',
         cacheStorage: 'bftd_fws_stats_cache_v5',
         xanaxCacheStorage: 'bftd_fws_xanax_cache_v1',
@@ -1507,6 +1507,14 @@
                 left:60px;
             }
             #bftd-fws-payout .bftd-fws-stat .v { overflow-wrap:anywhere; }
+            #bftd-fws-bonus-newsletter { width:min(960px,calc(100vw - 40px));height:min(780px,calc(100vh - 70px));top:60px;left:40px; }
+            #bftd-fws-bonus-help { width:min(620px,calc(100vw - 40px));height:min(690px,calc(100vh - 70px));top:80px;left:60px; }
+            #bftd-fws-bonus-newsletter .fh-bonus-output { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:8px;align-items:start; }
+            #bftd-fws-bonus-newsletter .fh-bonus-output > * { min-width:0; }
+            @media(max-width:700px) { #bftd-fws-bonus-newsletter .fh-bonus-output > :last-child { order:-1; } }
+            #bftd-fws-bonus-newsletter [data-bonus-custom][hidden] { display:none!important; }
+            #bftd-fws-bonus-help p { margin:6px 0;line-height:1.5; }
+
             #bftd-fws-members-panel {
                 width:min(560px,calc(100vw - 40px));
                 height:min(660px,calc(100vh - 70px));
@@ -1858,7 +1866,7 @@
                     max-width:calc(100vw - 6px) !important;
                     max-height:calc(100vh - 6px) !important;
                 }
-                #bftd-fws-main,#bftd-fws-stats,#bftd-fws-members-panel,#bftd-fws-cache,#bftd-fws-payout {
+                #bftd-fws-main,#bftd-fws-stats,#bftd-fws-members-panel,#bftd-fws-cache,#bftd-fws-payout,#bftd-fws-bonus-newsletter,#bftd-fws-bonus-help {
                     width:calc(100vw - 16px);
                     height:calc(100vh - 28px);
                     top:8px;
@@ -3197,7 +3205,7 @@
                 applyQuickRange(Number(btn.dataset.quickMonths));
                 state.currentMember = null;
                 document.getElementById('bftd-fws-stats')?.remove();
-                document.getElementById('bftd-fws-payout')?.remove();
+                document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();
                 state.statsPanel = null;
                 state.scanError = '';
                 state.shareMessage = '';
@@ -3211,7 +3219,7 @@
             activateCustomRange();
             state.currentMember = null;
             document.getElementById('bftd-fws-stats')?.remove();
-            document.getElementById('bftd-fws-payout')?.remove();
+            document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();
             state.statsPanel = null;
             state.scanError = '';
             state.shareMessage = '';
@@ -3226,7 +3234,7 @@
                 else state.customEnd = event.target.value;
                 state.currentMember = null;
                 document.getElementById('bftd-fws-stats')?.remove();
-                document.getElementById('bftd-fws-payout')?.remove();
+                document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();
                 state.statsPanel = null;
                 state.scanError = '';
                 state.shareMessage = '';
@@ -3356,7 +3364,7 @@
                 }
                 state.currentMember = null;
                 document.getElementById('bftd-fws-stats')?.remove();
-                document.getElementById('bftd-fws-payout')?.remove();
+                document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();
                 state.statsPanel = null;
                 state.scanError = '';
                 state.shareMessage = `Cached scan loaded • ${dateTime(range.from)} → ${dateTime(range.to)}.`;
@@ -3374,7 +3382,7 @@
                 if (!range?.from || !range?.to) return;
                 clearPeriodCache(range);
                 if (cacheEntryMatchesRange(row,getPresetRange())) {
-                    document.getElementById('bftd-fws-payout')?.remove();
+                    document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();
                     if (document.getElementById('bftd-fws-members-panel')) renderMemberList();
                 }
                 state.shareMessage = `Quick scan deleted • ${dateTime(range.from)} → ${dateTime(range.to)}. Master history was kept.`;
@@ -3466,7 +3474,7 @@
         state.scanRunning = true;
         let scanSucceeded = false;
         const scanStartedAt = Date.now();
-        document.getElementById('bftd-fws-payout')?.remove();
+        document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();
         state.abortScan = false;
         state.scanError = '';
         state.shareMessage = '';
@@ -3844,10 +3852,46 @@
 
     function parsePayoutAmount(input) {
         const text = String(input ?? '').trim().replace(/^\$\s*/, '');
-        if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text)) throw new Error('Enter a positive whole-dollar payout amount, e.g. 100,000,000.');
-        const amount = BigInt(text.replaceAll(',',''));
+        const match = text.match(/^(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d+))?\s*([kmbt])?$/i);
+        if (!match || (match[2] && !match[3])) throw new Error('Enter a positive whole-dollar payout, e.g. 100,000,000, 100m or 1.5b.');
+        const scale = {k:3,m:6,b:9,t:12}[match[3]?.toLowerCase()] || 0;
+        const fraction = (match[2] || '').replace(/0+$/, '');
+        if (fraction.length > scale) throw new Error('Payout must be a whole-dollar amount.');
+        const amount = BigInt(match[1].replaceAll(',',''))*10n**BigInt(scale) + BigInt(fraction.padEnd(scale,'0') || '0');
         if (amount <= 0n || amount > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Enter a positive payout amount up to $9,007,199,254,740,991.');
         return amount;
+    }
+
+    // Format integers while typing, retaining the caret's logical digit position.
+    // Expand valid suffixes immediately; incomplete/invalid entries remain editable.
+    function formatPayoutAmountInput(input) {
+        const raw = input.value;
+        const start = input.selectionStart ?? raw.length;
+        const end = input.selectionEnd ?? start;
+        let formatted = raw;
+        const trimmed = raw.trim().replace(/^\$\s*/, '');
+        if (/^\d[\d,]*$/.test(trimmed)) {
+            formatted = trimmed.replaceAll(',','').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        } else if (/[kmbt]$/i.test(trimmed)) {
+            try { formatted = parsePayoutAmount(raw).toLocaleString('en-US'); } catch (_) { return raw; }
+            if (formatted !== raw) {
+                input.value = formatted;
+                try { input.setSelectionRange(formatted.length,formatted.length); } catch (_) {}
+            }
+            return formatted;
+        }
+        if (formatted !== raw) {
+            const position = offset => {
+                const digits = (raw.slice(0,offset).match(/\d/g) || []).length;
+                if (!digits) return 0;
+                let seen = 0;
+                for (let i=0;i<formatted.length;i++) if (/\d/.test(formatted[i]) && ++seen===digits) return i+1;
+                return formatted.length;
+            };
+            input.value = formatted;
+            try { input.setSelectionRange(position(start),position(end)); } catch (_) {}
+        }
+        return formatted;
     }
 
     // Derive eligibility from the same frozen scan statistics used by the
@@ -3928,7 +3972,8 @@
                 <div style="display:flex;flex:1 1 420px;min-width:0;gap:8px;flex-wrap:wrap;align-items:flex-end">
                     <div style="flex:1 1 140px;min-width:0">
                         <label for="bftd-fws-payout-amount" style="display:block;margin-bottom:4px">PAYOUT AMOUNT ($)</label>
-                        <input id="bftd-fws-payout-amount" class="bftd-fws-input" type="text" inputmode="numeric" autocomplete="off" placeholder="100,000,000" value="${esc(state.payoutAmount)}" ${error?'disabled':''}>
+                        <input id="bftd-fws-payout-amount" class="bftd-fws-input" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="100,000,000 or 100m" value="${esc(state.payoutAmount)}" ${error?'disabled':''}>
+                        <div class="bftd-fws-note" style="margin-top:4px">K = thousand, M = million, B = billion, T = trillion.</div>
                     </div>
                     <div style="flex:1 1 140px;min-width:0">
                         <label for="bftd-fws-payout-participation" style="display:block;margin-bottom:4px">MIN. WAR PARTICIPATION</label>
@@ -3939,7 +3984,7 @@
                         <select id="bftd-fws-payout-tenure" class="bftd-fws-select" ${error?'disabled':''}>${payoutFilterOptions(60,1,state.payoutTenureMonths,v=>v+' month'+(v===1?'':'s'))}</select>
                     </div>
                 </div>
-                <button id="bftd-fws-payout-calculate" class="bftd-fws-btn" ${error?'disabled':''}>CALCULATE</button>
+                <div class="bftd-fws-row" style="align-items:center;gap:5px"><button id="bftd-fws-payout-calculate" class="bftd-fws-btn" ${error?'disabled':''}>CALCULATE</button><button id="bftd-fws-bonus-help-button" class="bftd-fws-iconbtn" type="button" title="How to use the bonus calculator" aria-label="How to use the bonus calculator">?</button></div>
             </div>
             <div class="bftd-fws-note" style="margin-top:8px">Required wars = membership wars × selected percentage, rounded down (30% of 11 wars = 3 required). Each month = 30 cumulative recorded faction days, excluding absences. None disables that filter; both selected = both required. Unknown membership data cannot qualify for an enabled filter; historical estimates may be incomplete.</div>
             ${error?`<div class="bftd-fws-note" style="margin-top:8px">${esc(error)}</div>`:''}
@@ -3952,10 +3997,15 @@
         const participationInput = body.querySelector('#bftd-fws-payout-participation');
         const tenureInput = body.querySelector('#bftd-fws-payout-tenure');
         const button = body.querySelector('#bftd-fws-payout-calculate');
+        body.querySelector('#bftd-fws-bonus-help-button')?.addEventListener('click',openBonusCalculatorHelp);
         const error = body.querySelector('#bftd-fws-payout-error');
-        input?.addEventListener('input',()=>{state.payoutAmount=input.value; if(error) error.hidden=true;});
-        participationInput?.addEventListener('change',()=>{state.payoutParticipationPercent=Number(participationInput.value); if(error) error.hidden=true; document.getElementById('bftd-fws-payout')?.remove();});
-        tenureInput?.addEventListener('change',()=>{state.payoutTenureMonths=Number(tenureInput.value); if(error) error.hidden=true; document.getElementById('bftd-fws-payout')?.remove();});
+        input?.addEventListener('input',event=>{state.payoutAmount=event.isComposing?input.value:formatPayoutAmountInput(input); if(error) error.hidden=true;});
+        input?.addEventListener('compositionend',()=>{state.payoutAmount=formatPayoutAmountInput(input);});
+        input?.addEventListener('blur',()=>{
+            try { input.value=parsePayoutAmount(input.value).toLocaleString('en-US'); state.payoutAmount=input.value; } catch (_) {}
+        });
+        participationInput?.addEventListener('change',()=>{state.payoutParticipationPercent=Number(participationInput.value); if(error) error.hidden=true; document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();});
+        tenureInput?.addEventListener('change',()=>{state.payoutTenureMonths=Number(tenureInput.value); if(error) error.hidden=true; document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();});
         input?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();button?.click();}});
         button?.addEventListener('click',()=>{
             try {
@@ -3966,18 +4016,20 @@
                 const snapshot = cached.payoutSnapshot;
                 if (!snapshot || snapshot.from !== cached.range.from || snapshot.to !== cached.range.to) throw new Error('Run a new scan to prepare payout data.');
                 const amount = parsePayoutAmount(input.value);
+                input.value=amount.toLocaleString('en-US');
+                state.payoutAmount=input.value;
                 const result = calculatePayoutRows(snapshot,amount,{participationPercent:Number(participationInput.value),tenureMonths:Number(tenureInput.value)},cached);
                 if(error) error.hidden=true;
                 openPayoutResults(cached,result);
             } catch(err) {
-                document.getElementById('bftd-fws-payout')?.remove();
+                document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();
                 if(error){error.textContent=err.message || String(err);error.hidden=false;}
             }
         });
     }
 
     function openPayoutResults(cached,result) {
-        document.getElementById('bftd-fws-payout')?.remove();
+        document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();
         const payoutFaction = {...state.faction};
         const panel = panelShell('bftd-fws-payout','War Payout Results',`${state.faction?.name || 'Faction'} • ${result.rows.length} members`);
         const body = panel.querySelector('.bftd-fws-body');
@@ -3995,16 +4047,185 @@
             </div>
             <div class="bftd-fws-note" style="margin-top:8px">${fmt(cached.payoutSnapshot.fullWars)} full war report(s) • ${fmt(cached.payoutSnapshot.partialWars)} war(s) using date-filtered attack logs. ${cached.payoutSnapshot.unrelatedRankedHits ? `${fmt(cached.payoutSnapshot.unrelatedRankedHits)} unmatched flagged hit(s) had a different known opponent from every log-based war and were not added to the payout. ` : ''}Wars counted below are wars with at least one qualifying hit. Only members meeting all enabled filters are shown and their full scan hit totals are used. Former members are subject to the same requirements. ${!result.requireParticipation&&!result.requireTenure?'Both filters off preserves zero-hit members at $0. ':'Excluded members and their hits receive no allocation. Unknown membership data is excluded; recorded historical estimates may be incomplete. '} Whole-dollar rounding distributes the exact entered amount. No payments are sent.</div>
         </div>
-        <div class="bftd-fws-card"><button id="bftd-fws-open-payment-wizard" class="bftd-fws-btn" type="button">OPEN PAYMENT WIZARD</button><div class="bftd-fws-note" style="margin-top:6px">Opens Torn faction controls in this tab. Only positive payouts are copied; payments remain manual.</div><div id="bftd-fws-payment-launch-error" class="bftd-fws-error" hidden></div></div>
+        <div class="bftd-fws-card"><div class="bftd-fws-row wrap"><button id="bftd-fws-open-payment-wizard" class="bftd-fws-btn" type="button">OPEN PAYMENT WIZARD</button><button id="bftd-fws-open-bonus-newsletter" class="bftd-fws-btn secondary" type="button">NEWSLETTER</button></div><div class="bftd-fws-note" style="margin-top:6px">Opens Torn faction controls in this tab. Only positive payouts are copied; payments remain manual.</div><div id="bftd-fws-payment-launch-error" class="bftd-fws-error" hidden></div></div>
         ${result.rows.map(row=>`<div class="bftd-fws-card">
             <div class="bftd-fws-row wrap" style="margin-bottom:8px"><div class="bftd-fws-grow"><div class="bftd-fws-member-name">${esc(row.name)} [${esc(row.id)}]</div>${row.current?'':'<div class="bftd-fws-note">Not on scanned current roster</div>'}</div></div>
             <div class="bftd-fws-grid">${stat('WAR HITS',fmt(row.hits))}${stat('WARS WITH HITS',fmt(row.wars))}${stat('HIGHEST HITS IN 1 WAR',fmt(row.highest))}${stat('MEMBER PAYOUT',money(row.pay))}${result.requireParticipation?stat('WARS MEMBER WAS IN FACTION',row.eligibility.warsInFaction)+stat('WARS WITH WAR HITS (MEMBER STATS)',row.eligibility.warsWithWarHits)+stat(`REQUIRED WARS (${result.participationPercent}% ROUNDED DOWN)`,row.eligibility.requiredWars):''}${result.requireTenure?stat('DAYS IN FACTION (RECORDED)',String(row.eligibility.tenureDays)+(row.eligibility.tenureUncertain?'*':'')):''}</div>
         </div>`).join('')}`;
+        body.querySelector('#bftd-fws-open-bonus-newsletter')?.addEventListener('click',()=>{
+            const error=body.querySelector('#bftd-fws-payment-launch-error');
+            try { error.hidden=true; openBonusNewsletter(cached,result,payoutFaction); }
+            catch(err) { error.textContent=err.message || String(err);error.hidden=false; }
+        });
         body.querySelector('#bftd-fws-open-payment-wizard')?.addEventListener('click',()=>{
             const error=body.querySelector('#bftd-fws-payment-launch-error');
             try { error.hidden=true; launchPaymentWizard(cached,result,payoutFaction); }
             catch(err) { error.textContent=err.message || String(err);error.hidden=false; }
         });
+    }
+
+    // Bonus newsletter: RWPH's palette and responsive inline-card design, using
+    // only the already-calculated result (no API calls or second payout calculation).
+    const BONUS_NEWSLETTER_THEMES = {
+      gold: { title: "Newsletter Gold", base:"#1b1208", text:"#fff7ed", outline:"#b88759" },
+      blue: { title: "Newsletter Blue", base:"#0f172a", text:"#f0f9ff", outline:"#38bdf8" },
+      green: { title: "Newsletter Green", base:"#102016", text:"#f0fdf4", outline:"#22c55e" },
+      purple: { title: "Newsletter Purple", base:"#1e1233", text:"#faf5ff", outline:"#a78bfa" },
+      crimson: { title: "Newsletter Crimson", base:"#2a0a0a", text:"#fff1f2", outline:"#f87171" },
+      neon: { title: "Newsletter Neon", base:"#07111f", text:"#ecfeff", outline:"#22d3ee" },
+      ice: { title: "Newsletter Ice", base:"#ecfeff", text:"#083344", outline:"#06b6d4" },
+      sunset: { title: "Newsletter Sunset", base:"#431407", text:"#fff7ed", outline:"#fb923c" },
+      toxic: { title: "Newsletter Toxic", base:"#172105", text:"#f7fee7", outline:"#a3e635" },
+      steel: { title: "Newsletter Steel", base:"#111827", text:"#f9fafb", outline:"#9ca3af" },
+      candy: { title: "Newsletter Candy", base:"#500724", text:"#fff1f2", outline:"#f9a8d4" },
+      ocean: { title: "Newsletter Ocean", base:"#06283d", text:"#f0f9ff", outline:"#38bdf8" },
+      fire: { title: "Newsletter Fire", base:"#3b0a03", text:"#fff7ed", outline:"#f97316" },
+      forest: { title: "Newsletter Forest", base:"#052e16", text:"#ecfdf5", outline:"#34d399" },
+      royal: { title: "Newsletter Royal", base:"#1e1b4b", text:"#eef2ff", outline:"#818cf8" },
+      ghost: { title: "Newsletter Ghost", base:"#f8fafc", text:"#020617", outline:"#64748b" },
+      rose: { title: "Newsletter Rose", base:"#2d0714", text:"#fff1f2", outline:"#fb7185" },
+      midnight: { title: "Newsletter Midnight", base:"#080d1a", text:"#eff6ff", outline:"#3b82f6" },
+      sapphire: { title: "Newsletter Sapphire", base:"#0b1638", text:"#eff6ff", outline:"#60a5fa" },
+      cobalt: { title: "Newsletter Cobalt", base:"#0a1740", text:"#eff6ff", outline:"#3b82f6" },
+      aqua: { title: "Newsletter Aqua", base:"#042f2e", text:"#ecfeff", outline:"#22d3ee" },
+      teal: { title: "Newsletter Teal", base:"#042f2e", text:"#f0fdfa", outline:"#2dd4bf" },
+      emerald: { title: "Newsletter Emerald", base:"#052e24", text:"#ecfdf5", outline:"#10b981" },
+      mint: { title: "Newsletter Mint", base:"#ecfdf5", text:"#022c22", outline:"#34d399" },
+      lime: { title: "Newsletter Lime", base:"#1a2e05", text:"#f7fee7", outline:"#84cc16" },
+      amber: { title: "Newsletter Amber", base:"#2d1b05", text:"#fffbeb", outline:"#f59e0b" },
+      bronze: { title: "Newsletter Bronze", base:"#2a170d", text:"#fff7ed", outline:"#d97706" },
+      copper: { title: "Newsletter Copper", base:"#31140b", text:"#fff7ed", outline:"#ea580c" },
+      mocha: { title: "Newsletter Mocha", base:"#211711", text:"#fff7ed", outline:"#a16207" },
+      sandstone: { title: "Newsletter Sandstone", base:"#f7f1e6", text:"#2b211a", outline:"#c69c72" },
+      lavender: { title: "Newsletter Lavender", base:"#f5f3ff", text:"#2e1065", outline:"#a78bfa" },
+      violet: { title: "Newsletter Violet", base:"#21123a", text:"#faf5ff", outline:"#8b5cf6" },
+      magenta: { title: "Newsletter Magenta", base:"#30051f", text:"#fdf4ff", outline:"#d946ef" },
+      cherry: { title: "Newsletter Cherry", base:"#31070b", text:"#fff1f2", outline:"#e11d48" },
+      burgundy: { title: "Newsletter Burgundy", base:"#26080f", text:"#fff1f2", outline:"#be123c" },
+      graphite: { title: "Newsletter Graphite", base:"#18181b", text:"#fafafa", outline:"#71717a" },
+      slate: { title: "Newsletter Slate", base:"#0f172a", text:"#f8fafc", outline:"#64748b" },
+      blackout: { title: "Newsletter Blackout", base:"#050505", text:"#ffffff", outline:"#525252" },
+      aurora: { title: "Newsletter Aurora", base:"#071a1f", text:"#ecfeff", outline:"#2dd4bf" },
+      matrix: { title: "Newsletter Matrix", base:"#020b05", text:"#dcfce7", outline:"#22c55e" },
+      halloween: { title: "Newsletter Halloween", base:"#1f0a00", text:"#fff7ed", outline:"#f97316" },
+      christmas: { title: "Newsletter Christmas", base:"#052e16", text:"#fff7ed", outline:"#dc2626" },
+    };
+    const BONUS_NEWSLETTER_LIMIT = 65535;
+    const BONUS_NEWSLETTER_LAYOUTS = {panel2:'Panel Cards — 2 Column',leader1:'Leaderboard — 1 Column',compact3:'Compact Cards — 3 Column'};
+    const BONUS_NEWSLETTER_CUSTOM_KEY = 'bftd_fh_bonus_newsletter_custom_v1';
+    const BONUS_NEWSLETTER_DEFAULT = {base:'#06131a',text:'#e8fbff',outline:'#23c4d8'};
+    const BONUS_NEWSLETTER_STATS = [
+        ['wars','Wars with hits'],['highest','Highest hits in 1 war'],['id','Torn ID'],
+        ['warsInFaction','Wars in faction'],['warsWithWarHits','Wars with war hits (member stats)'],
+        ['requiredWars','Required wars'],['tenureDays','Recorded faction days'],['current','Scanned roster status']
+    ];
+    function bonusNewsletterColours(raw = {}) {
+        return Object.fromEntries(Object.entries(BONUS_NEWSLETTER_DEFAULT).map(([key,value])=>[key,/^#[0-9a-f]{6}$/i.test(String(raw?.[key]||''))?String(raw[key]).toLowerCase():value]));
+    }
+    function bonusNewsletterMix(a,b,weight) {
+        const part = i=>Math.round(parseInt(a.slice(i,i+2),16)*(1-weight)+parseInt(b.slice(i,i+2),16)*weight).toString(16).padStart(2,'0');
+        return '#'+part(1)+part(3)+part(5);
+    }
+    function bonusNewsletterTheme(key,custom) {
+        const c=bonusNewsletterColours(key==='custom'?custom:BONUS_NEWSLETTER_THEMES[key]||BONUS_NEWSLETTER_THEMES.gold);
+        return {outer:bonusNewsletterMix(c.base,'#000000',.12),panelA:bonusNewsletterMix(c.base,c.text,.06),panelB:bonusNewsletterMix(c.base,c.text,.11),head:bonusNewsletterMix(c.base,c.outline,.18),line:c.outline,accent:c.outline,text:c.text,muted:bonusNewsletterMix(c.text,c.base,.30),good:bonusNewsletterMix(c.outline,c.text,.20)};
+    }
+    function bonusNewsletterData(cached,result,faction) {
+        const membersById=new Map((cached.membersSnapshot||[]).map(m=>[Number(m.id),m]));
+        const rows=result.rows.map(row=>{
+            let eligibility=row.eligibility;
+            if (!eligibility && cached.membershipHistory && cached.range && cached.generatedAt && membersById.size) {
+                try { eligibility=payoutEligibilityStats(cached,row,membersById,result.participationPercent); } catch (_) { /* unavailable optional stats */ }
+            }
+            return {id:row.id,name:String(row.name||`Unknown ${row.id}`),hits:row.hits,wars:row.wars,highest:row.highest,pay:row.pay,current:row.current,
+                warsInFaction:eligibility?.warsInFaction??null,warsWithWarHits:eligibility?.warsWithWarHits??null,
+                requiredWars:result.requireParticipation?(eligibility?.requiredWars??null):null,
+                tenureDays:eligibility?.tenureDays??null,tenureUncertain:!!eligibility?.tenureUncertain};
+        });
+        const distributed=rows.reduce((sum,row)=>sum+row.pay,0n);
+        if(distributed!==result.amount || rows.reduce((sum,row)=>sum+BigInt(row.hits),0n)!==result.totalHits) throw new Error('Newsletter totals do not match the calculated bonus. Calculate again.');
+        return {factionName:String(faction?.name||'Faction'),factionId:faction?.id||'',from:cached.range.from,to:cached.range.to,
+            amount:result.amount,totalHits:result.totalHits,participationPercent:result.participationPercent,tenureMonths:result.tenureMonths,
+            excludedCount:result.excludedCount,excludedHits:result.excludedHits,rows};
+    }
+    function buildBonusNewsletterHtml(data,themeKey='gold',layoutKey='panel2',custom={},selectedStats=['wars','highest']) {
+        const theme=bonusNewsletterTheme(themeKey,custom);
+        const columns=layoutKey==='leader1'?1:layoutKey==='compact3'?3:2;
+        const selected=new Set(selectedStats);
+        const defs=BONUS_NEWSLETTER_STATS.filter(([key])=>selected.has(key));
+        const money=v=>'$'+v.toLocaleString('en-US');
+        const cents=data.amount*100n/data.totalHits;
+        const rate='$'+(cents/100n).toLocaleString('en-US')+'.'+String(cents%100n).padStart(2,'0');
+        const font=(c,body)=>`<font color="${c}">${body}</font>`;
+        const accent=body=>font(theme.accent,body);
+        const normal=body=>font(theme.text,body);
+        const muted=body=>font(theme.muted,body);
+        const border=`border:1px solid ${theme.line}`;
+        const section=(bg,body)=>`<div style="background:${bg};${border};padding:6px;text-align:center">${body}</div>`;
+        const chunks=[section(theme.head,accent('<b style="font-size:15px">End Of Year Bonus</b>')+'<br>'+normal(`<b>${esc(data.factionName)}${data.factionId?' ['+esc(data.factionId)+']':''}</b>`)),
+            section(theme.panelA,muted(`${esc(dateTime(data.from))} — ${esc(dateTime(data.to))}`)),
+            section(theme.head,accent('<b>Bonus Summary</b>'))];
+        const summary=[['Total bonus',money(data.amount)],['Approx. per war hit',rate],['Eligible war hits',data.totalHits.toLocaleString('en-US')],['Positive payouts',data.rows.filter(r=>r.pay>0n).length],['Min. war participation',data.participationPercent?data.participationPercent+'%':'None'],['Min. faction membership',payoutMonthLabel(data.tenureMonths)],['Members excluded',data.excludedCount],['Excluded war hits',data.excludedHits.toLocaleString('en-US')]];
+        for(let i=0;i<summary.length;i+=2) chunks.push(`<div style="width:100%;overflow:hidden">${summary.slice(i,i+2).map(([label,value],j)=>`<div style="float:left;width:50%">${section(j?theme.panelB:theme.panelA,muted(esc(label))+'<br>'+accent(`<b>${esc(value)}</b>`))}</div>`).join('')}</div>`);
+        chunks.push(section(theme.panelB,normal('Eligible members receive credit for all qualifying ranked-war hits within the scan. Participation requirements are rounded down; each membership month is 30 recorded faction days.')));
+        chunks.push(section(theme.head,accent(`<b>Member Bonuses — ${data.rows.length} eligible members</b>`)));
+        const statValue=(r,key)=>key==='current'?(r.current?'Current at scan':'Not on scanned roster'):r[key]==null?'Unknown':key==='tenureDays'&&r.tenureUncertain?`${r[key]} (estimated/incomplete)`:String(r[key]);
+        for(let i=0;i<data.rows.length;i+=columns) {
+            const slice=data.rows.slice(i,i+columns);
+            const width=slice.length===1?'100%':slice.length===2?'50%':'33.333%';
+            chunks.push(`<div style="width:100%;overflow:hidden">${slice.map((r,j)=>{
+                const extras=defs.map(([key,label])=>`${esc(label)}: <b>${esc(statValue(r,key))}</b>`).join('<br>');
+                return `<div style="float:left;width:${width}"><div style="background:${(i+j)%2?theme.panelB:theme.panelA};${border};padding:5px;text-align:center">${normal(`<b>#${i+j+1} ${esc(r.name)}</b>`)}<br>${font(theme.good,`<b style="font-size:12px">${esc(money(r.pay))}</b>`)}<br>${normal(`War hits: <b>${esc(r.hits.toLocaleString('en-US'))}</b>${extras?'<br>'+extras:''}`)}</div></div>`;
+            }).join('')}</div>`);
+        }
+        return `<div style="width:100%;margin:0 auto;overflow:hidden;background:${theme.outer};color:${theme.text};font:10px Arial,Helvetica,sans-serif;line-height:1.4;overflow-wrap:anywhere;word-break:break-word">${chunks.join('')}</div>`;
+    }
+    function bonusNewsletterPreviewDocument(html) {
+        return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;background:#000;overflow:hidden}#stage{position:relative;margin:0 auto;overflow:hidden}#canvas{position:absolute;top:0;left:0;width:760px;transform-origin:top left}</style></head><body><div id="stage"><div id="canvas">${html}</div></div></body></html>`;
+    }
+    function openBonusNewsletter(cached,result,faction) {
+        const data=bonusNewsletterData(cached,result,faction);
+        document.getElementById('bftd-fws-bonus-newsletter')?.remove();
+        const panel=panelShell('bftd-fws-bonus-newsletter','End Of Year Bonus Newsletter',`${data.factionName} • ${data.rows.length} eligible members`);
+        const body=panel.querySelector('.bftd-fws-body');
+        let custom=BONUS_NEWSLETTER_DEFAULT;
+        try { const raw=GM_getValue(BONUS_NEWSLETTER_CUSTOM_KEY,'');custom=bonusNewsletterColours(typeof raw==='string'?JSON.parse(raw||'{}'):raw); } catch (_) {}
+        const defaults=['wars','highest'];
+        const selected=new Set(defaults);
+        body.innerHTML=`<div class="bftd-fws-card"><div class="bftd-fws-note">Generate the newsletter from this exact bonus result. Copy Raw HTML Code into Torn's newsletter/message HTML source editor. No newsletter is sent automatically.</div><div class="bftd-fws-row wrap" style="margin-top:8px;align-items:flex-end"><label style="flex:1 1 140px">COLOUR THEME<select class="bftd-fws-select" data-bonus-theme>${Object.entries(BONUS_NEWSLETTER_THEMES).map(([key,t])=>`<option value="${key}">${esc(t.title)}</option>`).join('')}<option value="custom">Custom</option></select></label><label style="flex:1 1 140px">LAYOUT<select class="bftd-fws-select" data-bonus-layout>${Object.entries(BONUS_NEWSLETTER_LAYOUTS).map(([key,label])=>`<option value="${key}">${esc(label)}</option>`).join('')}</select></label></div><div data-bonus-custom hidden><div class="bftd-fws-row wrap" style="margin-top:8px">${Object.entries({base:'Base / Background',text:'Text',outline:'Outlines / Accents'}).map(([key,label])=>`<label style="flex:1 1 125px">${label}<div class="bftd-fws-row"><input type="color" data-bonus-colour="${key}" value="${custom[key]}"><input class="bftd-fws-input" type="text" maxlength="7" data-bonus-hex="${key}" value="${custom[key]}"></div></label>`).join('')}</div></div><details style="margin-top:8px"><summary style="cursor:pointer;font-weight:700">Member Card Stats</summary><div class="bftd-fws-grid" style="margin-top:6px">${BONUS_NEWSLETTER_STATS.map(([key,label])=>`<label style="display:flex;align-items:center;gap:5px"><input type="checkbox" data-bonus-stat="${key}" ${selected.has(key)?'checked':''}>${esc(label)}</label>`).join('')}</div><div class="bftd-fws-note">Member name, bonus and war hits are always included. Unknown historical stats are labelled rather than estimated here.</div></details><div class="bftd-fws-note" data-bonus-count style="margin-top:8px" aria-live="polite"></div><div class="bftd-fws-error" data-bonus-status hidden role="status"></div></div><div class="fh-bonus-output"><div class="bftd-fws-card"><div style="font-weight:800;margin-bottom:6px">Torn Newsletter / Message Preview</div><div class="bftd-fws-note">Exact HTML at a 760px desktop canvas, scaled to fit. No rows are truncated.</div><iframe title="Bonus newsletter preview" data-bonus-preview sandbox="allow-same-origin" style="display:block;width:100%;height:160px;border:1px solid var(--bftd-border);background:#000;margin-top:6px"></iframe></div><div class="bftd-fws-card"><div class="bftd-fws-row wrap"><strong class="bftd-fws-grow">Raw HTML</strong><button class="bftd-fws-btn" type="button" data-bonus-copy>Copy Raw HTML Code</button></div><textarea class="bftd-fws-input" data-bonus-raw readonly spellcheck="false" style="height:220px;resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px;font-family:monospace"></textarea><div class="bftd-fws-note">The copy button is disabled above Torn's 65,535-character limit. Remove optional stats or choose a more compact layout; if still too long, split the newsletter manually.</div></div></div>`;
+        const q=s=>body.querySelector(s);
+        const theme=q('[data-bonus-theme]'),layout=q('[data-bonus-layout]'),preview=q('[data-bonus-preview]'),raw=q('[data-bonus-raw]'),copy=q('[data-bonus-copy]'),status=q('[data-bonus-status]');
+        const fit=()=>{
+            try { const d=preview.contentDocument,canvas=d?.getElementById('canvas'),stage=d?.getElementById('stage'); if(!canvas||!stage)return;
+                const scale=Math.min(1,Math.max(.01,(preview.clientWidth-2)/760));
+                canvas.style.transform=`scale(${scale})`; stage.style.width=Math.ceil(760*scale)+'px';
+                const height=Math.ceil(canvas.scrollHeight*scale)+2;stage.style.height=height+'px';preview.style.height=Math.max(120,height)+'px';
+            } catch (_) {}
+        };
+        preview.addEventListener('load',fit);
+        if(typeof ResizeObserver==='function'){let previous=0;const ro=new ResizeObserver(()=>{const width=preview.clientWidth;if(width!==previous){previous=width;fit();}});ro.observe(preview);const mo=new MutationObserver(()=>{if(!panel.isConnected){ro.disconnect();mo.disconnect();}});mo.observe(document.body,{childList:true});}
+        const showStatus=text=>{status.textContent=text;status.hidden=!text;};
+        const render=()=>{
+            q('[data-bonus-custom]').hidden=theme.value!=='custom';
+            const html=buildBonusNewsletterHtml(data,theme.value,layout.value,custom,[...selected]);
+            raw.value=html;preview.srcdoc=bonusNewsletterPreviewDocument(html);
+            const over=html.length>BONUS_NEWSLETTER_LIMIT;copy.disabled=over;
+            q('[data-bonus-count]').textContent=`${html.length.toLocaleString('en-US')} / ${BONUS_NEWSLETTER_LIMIT.toLocaleString('en-US')} characters · ${data.rows.length} member cards${over?' — OVER LIMIT':''}`;
+            showStatus(over?'Newsletter exceeds the character limit. Reduce optional stats or split it manually. No member cards were removed.':'');
+        };
+        const saveCustom=()=>{try{GM_setValue(BONUS_NEWSLETTER_CUSTOM_KEY,JSON.stringify(custom));}catch(_){}render();};
+        theme.addEventListener('change',render);layout.addEventListener('change',render);
+        body.querySelectorAll('[data-bonus-stat]').forEach(el=>el.addEventListener('change',()=>{if(el.checked)selected.add(el.dataset.bonusStat);else selected.delete(el.dataset.bonusStat);render();}));
+        body.querySelectorAll('[data-bonus-colour]').forEach(el=>el.addEventListener('input',()=>{const key=el.dataset.bonusColour;custom={...custom,[key]:el.value};q(`[data-bonus-hex="${key}"]`).value=el.value;saveCustom();}));
+        body.querySelectorAll('[data-bonus-hex]').forEach(el=>el.addEventListener('change',()=>{const key=el.dataset.bonusHex;if(/^#[0-9a-f]{6}$/i.test(el.value)){custom={...custom,[key]:el.value.toLowerCase()};q(`[data-bonus-colour="${key}"]`).value=custom[key];saveCustom();}else{el.value=custom[key];showStatus('Use a six-digit hex colour, for example #23c4d8.');}}));
+        copy.addEventListener('click',async()=>{const html=raw.value;if(html.length>BONUS_NEWSLETTER_LIMIT)return;try{await copyPaymentText(html);showStatus('Raw HTML copied. Paste it into Torn’s HTML source editor and review before sending.');}catch(err){showStatus(err.message||String(err));}});
+        render();
+    }
+
+    function openBonusCalculatorHelp() {
+        const existing=document.getElementById('bftd-fws-bonus-help');if(existing){bringPanelFront(existing);return;}
+        const panel=panelShell('bftd-fws-bonus-help','End Of Year Bonus Calculator — Help','How to calculate, publish and pay');
+        panel.querySelector('.bftd-fws-body').innerHTML=`<div class="bftd-fws-card"><strong>1. Prepare your scan</strong><p>Choose the rolling scan or Custom Start/End dates for the bonus period and run the scan. Enable Detailed War Data for wars crossing either scan boundary, active wars, or wars lacking complete reports. Complete wars use verified reports; boundary wars use date-filtered attack logs. Chain data is not required. Load a payout-ready saved scan to reuse existing data. If a scan lacks verified data, follow the displayed error and rerun it.</p></div><div class="bftd-fws-card"><strong>2. Enter the total bonus amount</strong><p>Enter the entire amount to distribute, not the amount per member or per hit. Commas are inserted automatically. Shortcuts work in upper or lower case: 100k = 100,000; 100m = 100,000,000; 1b = 1,000,000,000; 1.5b = 1,500,000,000; 1t = 1,000,000,000,000. Use a positive whole-dollar amount up to $9,007,199,254,740,991.</p></div><div class="bftd-fws-card"><strong>3. Choose optional eligibility requirements</strong><p><b>Min. War Participation:</b> None or 10–100% in 10% steps. Required wars = floor(WARS MEMBER WAS IN FACTION × percentage ÷ 100). Compare with WARS WITH WAR HITS in the member's scan stats. For 11 membership wars at 30%, 3 wars with hits qualify; 2 do not. The required number rounds down, so short memberships may require zero wars.</p><p><b>Min. Faction Membership:</b> None or 1–60 months. Each month is 30 cumulative recorded faction days. Three months = 90 days. Prior membership stints count; days away do not. Uses the membership record at the scan's reference time, not today's roster alone. Historical records can be incomplete; unknown required stats do not qualify.</p><p>Both default to None. If both are selected, members must satisfy both. Members who fail are excluded with all their hits; members who qualify receive credit for ALL their qualifying war hits in the scan. Former members can qualify too.</p></div><div class="bftd-fws-card"><strong>4. Calculate and review</strong><p>Press CALCULATE. Bonus = total payout × member's eligible war hits ÷ total eligible war hits. Whole-dollar rounding distributes the exact entered amount using largest remainders. Example: $100m shared across 500 eligible hits gives approximately $200,000 per hit; 100 hits earns $20m. Zero-hit members receive $0. If no eligible hits remain, lower or remove the filters. The member search does not affect payout eligibility.</p><p>Check total payout, eligible hits, exclusions and each member's card (hits, wars with hits, highest hits in one war and payout). Recalculate after changing the amount or filters. No money is sent by calculating.</p></div><div class="bftd-fws-card"><strong>5. Create the newsletter</strong><p>Click NEWSLETTER in the payout results. Choose a colour theme (or Custom), one of the three layouts and optional member card stats. Review the live preview and character count. Copy Raw HTML Code, paste it into Torn's newsletter/message HTML source editor, review it and manually send. The 65,535-character limit is enforced before copying. All result members are retained; reduce optional stats or split a long newsletter manually.</p></div><div class="bftd-fws-card"><strong>6. Pay the members</strong><p>Click OPEN PAYMENT WIZARD to open Torn's faction controls in the same tab. Select Add To Balance manually. Accept the warning, start payments, and use COPY MEMBER + ID and COPY AMOUNT to copy and attempt autofill. Check the recipient and amount, manually submit and confirm in Torn, then go to the next member. The wizard cannot verify payment completion. Never pay twice; former members may need a separate manual payment. Only positive payouts appear in the wizard.</p></div>`;
     }
 
     // A tab-local, manual copy wizard. No Torn payment action is automated.
