@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Faction Helper
 // @namespace    https://www.torn.com/
-// @version      1.7.17
+// @version      1.7.18
 // @description  Faction scanner with 1-12 month rolling presets plus temporary Custom scans, Basic/Fast or detailed war-data modes, a rolling 12-month master local data cache, optional accurate per-chain reports, a separate faction-members panel, per-member war/chain/OC/Xanax stats, themed panels, and Torn faction integration.
 // @author       BackFromTheDead Gaming
 // @match        https://www.torn.com/*
@@ -18,7 +18,7 @@
 
     const APP = {
         name: 'Faction Helper',
-        version: '1.7.17',
+        version: '1.7.18',
         keyStorage: 'bftd_fws_api_key_v1',
         cacheStorage: 'bftd_fws_stats_cache_v5',
         xanaxCacheStorage: 'bftd_fws_xanax_cache_v1',
@@ -4049,6 +4049,96 @@
             openPendingPaymentWizard();
         } else window.location.assign(PAYMENT_CONTROL_URL);
     }
+    // RWPH-style manual prefill. Never click a payment button or select a recipient.
+    function paymentFieldMeta(el) {
+        const own=['id','class','name','placeholder','aria-label','title','data-name','data-id','role']
+            .map(a=>el.getAttribute(a)||'').join(' ');
+        const labels=Array.from(el.labels||[]).map(l=>l.textContent||'').join(' ');
+        const labelled=(el.getAttribute('aria-labelledby')||'').split(/\s+/).filter(Boolean)
+            .map(id=>document.getElementById(id)?.textContent||'').join(' ');
+        const wrapper=el.closest('label')||el.parentElement;
+        const context=String(wrapper?.textContent||'').trim().slice(0,240);
+        const normalize=t=>t.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]+/g,' ').toLowerCase();
+        return {own:normalize(`${own} ${labels} ${labelled}`),context:normalize(context)};
+    }
+    function paymentEditableFields() {
+        if (!isPaymentControlPage()) return [];
+        return Array.from(document.querySelectorAll('input, textarea, [contenteditable="true"]')).filter(el=>{
+            if (el.disabled || el.readOnly || el.getAttribute('aria-disabled')==='true' || el.closest('[hidden], [aria-hidden="true"], [inert], .bftd-fws-panel, #rw-pay-all-panel, #rw-payout-helper, #rwph-xanax-send-status, .rw-pay-all-panel')) return false;
+            if (el.tagName==='INPUT' && !['text','search','number','tel'].includes(el.type)) return false;
+            const style=window.getComputedStyle(el);
+            return style.display!=='none' && style.visibility!=='hidden' && style.visibility!=='collapse' && el.getClientRects().length>0;
+        });
+    }
+    function findPaymentField(action) {
+        const fields=paymentEditableFields();
+        const member=/\b(user|player|member|recipient|username|profile|name|id|torn)\b/;
+        const amount=/\b(amount|money|cash|balance|dollar|payout|funds|value)\b|\$/;
+        const other=/\b(message|comment|reason|note|filter|password|email|chat|global|website)\b/;
+        const scored=fields.map(el=>{
+            const {own,context}=paymentFieldMeta(el);
+            const numeric=['number','tel'].includes(el.type)||/^(numeric|decimal)$/.test(el.getAttribute('inputmode')||'')||el.getAttribute('role')==='spinbutton';
+            let score=0;
+            if (other.test(own)) return {el,score:0};
+            if(action==='member') {
+                if (numeric || amount.test(own)) return {el,score:0};
+                if (member.test(own)) score+=16;
+                if (member.test(context) && !amount.test(context)) score+=8;
+                if (score && /\b(search|target|select)\b/.test(own)) score+=2;
+            } else {
+                if (member.test(own)||/\b(search|qty|quantity)\b/.test(own)) return {el,score:0};
+                if (amount.test(own)) score+=18;
+                if (amount.test(context) && !member.test(context)) score+=9;
+                if (numeric) score+=6;
+                if (score && /\b(give|transfer|deposit|add money)\b/.test(context)) score+=3;
+            }
+            return {el,score};
+        }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score);
+        // Do not guess between equally plausible fields, or an unrelated numeric input.
+        if (!scored.length || (scored[1] && scored[0].score===scored[1].score)) return null;
+        if (action==='amount' && scored[0].score<9) {
+            const recipient=findPaymentField('member');
+            if (!recipient || fields.indexOf(scored[0].el)!==fields.indexOf(recipient)+1) return null;
+        }
+        return scored[0].el;
+    }
+    function paymentTouchMode() {
+        return !!(window.matchMedia?.('(max-width: 760px), (pointer: coarse)')?.matches || /Android|iPhone|iPad|iPod|Mobile|TornPDA|Torn PDA/i.test(navigator.userAgent||''));
+    }
+    function prefillPaymentField(action,value) {
+        const el=findPaymentField(action);
+        if (!el) return false;
+        const touch=paymentTouchMode(), text=String(value);
+        const oldMode=el.getAttribute('inputmode'), oldReadonly=el.readOnly;
+        const nativeField=el.tagName==='INPUT'||el.tagName==='TEXTAREA';
+        try {
+            if (touch) {
+                el.setAttribute('inputmode','none');
+                if(nativeField) el.readOnly=true;
+            } else el.focus?.({preventScroll:true});
+            if (nativeField) {
+                const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+                const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;
+                if(setter) setter.call(el,text); else el.value=text;
+            } else if (el.isContentEditable) el.textContent=text;
+            else return false;
+            // Native setter + bubbling events notify React and other controlled inputs.
+            if(nativeField && touch) el.readOnly=oldReadonly;
+            try { el.dispatchEvent(new InputEvent('input',{bubbles:true,data:text,inputType:'insertText'})); }
+            catch { el.dispatchEvent(new Event('input',{bubbles:true})); }
+            el.dispatchEvent(new Event('change',{bubbles:true}));
+            if(typeof KeyboardEvent==='function') el.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:'0',code:'Digit0'}));
+            if(touch) el.blur?.();
+            const actual=String(nativeField?el.value:el.textContent);
+            return el.isConnected && (action==='amount'?actual.replace(/[$,\s]/g,'')===text:actual===text);
+        } catch { return false; }
+        finally {
+            if(touch) {
+                if(oldMode===null) el.removeAttribute('inputmode'); else el.setAttribute('inputmode',oldMode);
+                if(nativeField) el.readOnly=oldReadonly;
+            }
+        }
+    }
     async function copyPaymentText(value) {
         if (navigator.clipboard?.writeText) {
             try { await navigator.clipboard.writeText(value); return; } catch { /* older browsers / PDA */ }
@@ -4090,14 +4180,14 @@
             const button=(action,label,extra='')=>`<button type="button" class="bftd-fws-btn ${extra}" data-wizard-action="${action}">${label}</button>`;
             const status='<div class="bftd-fws-note" data-wizard-status role="status" style="margin-top:8px"></div>';
             if(data.index===-1) {
-                body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card ${data.accepted?'':'fh-wizard-warning'}"><div style="font-weight:800;color:var(--bftd-text);margin-bottom:8px">PAYMENT WARNING</div><div class="bftd-fws-note">Verify the faction, recipient ID and amount in Torn before each payment. This wizard only copies values. You must manually submit and confirm every payment in Torn. The wizard cannot detect whether money was sent. Do not pay the same recipient twice. Former members may not be payable through faction controls; check them separately. Only positive payouts are included.</div></div><div class="bftd-fws-row wrap">${data.accepted?'<button class="bftd-fws-btn secondary" disabled>WARNING ACCEPTED</button>':button('accept','ACCEPT WARNING','fh-wizard-attention')}${data.accepted?button('start','START PAYMENTS','fh-wizard-attention'):'<button class="bftd-fws-btn" disabled>START PAYMENTS</button>'}</div>${status}`;
+                body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card ${data.accepted?'':'fh-wizard-warning'}"><div style="font-weight:800;color:var(--bftd-text);margin-bottom:8px">PAYMENT WARNING</div><div class="bftd-fws-note">Verify the faction, recipient ID and amount in Torn before each payment. This wizard copies and attempts to fill visible payment fields. You must manually submit and confirm every payment in Torn. The wizard cannot detect whether money was sent. Do not pay the same recipient twice. Former members may not be payable through faction controls; check them separately. Only positive payouts are included.</div></div><div class="bftd-fws-row wrap">${data.accepted?'<button class="bftd-fws-btn secondary" disabled>WARNING ACCEPTED</button>':button('accept','ACCEPT WARNING','fh-wizard-attention')}${data.accepted?button('start','START PAYMENTS','fh-wizard-attention'):'<button class="bftd-fws-btn" disabled>START PAYMENTS</button>'}</div>${status}`;
             } else if(data.index===data.rows.length) {
                 body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card"><div style="font-weight:800;margin-bottom:8px">PAYMENT LIST COMPLETE</div><div class="bftd-fws-note">You reached the end of the list. This does not verify that any payments were sent. Check Torn's payment records before closing.</div></div><div class="bftd-fws-row wrap">${button('back','BACK','secondary')}${button('close','CLOSE')}</div>${status}`;
             } else {
                 const row=data.rows[data.index];
                 const nameText=`${row.name} [${row.id}]`;
                 const copied=data.copied[row.id] || {};
-                body.innerHTML=`<div class="bftd-fws-card">${info}<div style="font-weight:800;margin-top:8px">PAYMENT ${data.index+1} / ${data.rows.length}</div><progress style="width:100%" max="${data.rows.length}" value="${data.index+1}"></progress></div><div class="bftd-fws-card"><div class="bftd-fws-member-name">${esc(nameText)}</div>${row.current?'':'<div class="fh-wizard-warning bftd-fws-note" style="padding:8px;margin-top:6px">Not on the scanned current roster. Verify whether this recipient can be paid in faction controls; arrange any alternative manually.</div>'}<div class="bftd-fws-grid" style="margin:8px 0"><div class="bftd-fws-stat"><div class="v">${fmt(row.hits)}</div><div class="k">WAR HITS</div></div><div class="bftd-fws-stat"><div class="v">${fmt(row.wars)}</div><div class="k">WARS WITH HITS</div></div></div><div class="bftd-fws-stat"><div class="v" style="overflow-wrap:anywhere">${money(row.pay)}</div><div class="k">MEMBER PAYOUT</div></div><div style="margin-top:10px"><label>MEMBER NAME + ID<input class="bftd-fws-input" data-wizard-copy-field="member" readonly inputmode="none" value="${esc(nameText)}"></label>${button('member',copied.member?'MEMBER + ID COPIED — COPY AGAIN':'COPY MEMBER + ID')}</div><div style="margin-top:10px"><label>PAYMENT AMOUNT<input class="bftd-fws-input" data-wizard-copy-field="amount" readonly inputmode="none" value="${esc(row.pay)}"></label>${button('amount',copied.amount?'AMOUNT COPIED — COPY AGAIN':'COPY AMOUNT')}</div><div class="bftd-fws-note" style="margin-top:8px">Paste into Torn, verify the details and manually confirm before continuing. Copying is not payment confirmation.</div></div><div class="bftd-fws-row wrap">${button('back','BACK','secondary')}${button('next',data.index===data.rows.length-1?'FINISH PAYMENTS':'NEXT PAYMENT')}</div>${status}`;
+                body.innerHTML=`<div class="bftd-fws-card">${info}<div style="font-weight:800;margin-top:8px">PAYMENT ${data.index+1} / ${data.rows.length}</div><progress style="width:100%" max="${data.rows.length}" value="${data.index+1}"></progress></div><div class="bftd-fws-card"><div class="bftd-fws-member-name">${esc(nameText)}</div>${row.current?'':'<div class="fh-wizard-warning bftd-fws-note" style="padding:8px;margin-top:6px">Not on the scanned current roster. Verify whether this recipient can be paid in faction controls; arrange any alternative manually.</div>'}<div class="bftd-fws-grid" style="margin:8px 0"><div class="bftd-fws-stat"><div class="v">${fmt(row.hits)}</div><div class="k">WAR HITS</div></div><div class="bftd-fws-stat"><div class="v">${fmt(row.wars)}</div><div class="k">WARS WITH HITS</div></div></div><div class="bftd-fws-stat"><div class="v" style="overflow-wrap:anywhere">${money(row.pay)}</div><div class="k">MEMBER PAYOUT</div></div><div style="margin-top:10px"><label>MEMBER NAME + ID<input class="bftd-fws-input" data-wizard-copy-field="member" readonly inputmode="none" value="${esc(nameText)}"></label>${button('member',copied.member?'MEMBER + ID COPIED — COPY AGAIN':'COPY MEMBER + ID')}</div><div style="margin-top:10px"><label>PAYMENT AMOUNT<input class="bftd-fws-input" data-wizard-copy-field="amount" readonly inputmode="none" value="${esc(row.pay)}"></label>${button('amount',copied.amount?'AMOUNT COPIED — COPY AGAIN':'COPY AMOUNT')}</div><div class="bftd-fws-note" style="margin-top:8px">Copy buttons also fill Torn’s visible payment fields when found. Open the payment form manually, select the correct recipient if required, verify the details and manually confirm before continuing.</div></div><div class="bftd-fws-row wrap">${button('back','BACK','secondary')}${button('next',data.index===data.rows.length-1?'FINISH PAYMENTS':'NEXT PAYMENT')}</div>${status}`;
             }
             body.querySelectorAll('[data-wizard-copy-field]').forEach(field=>field.addEventListener('click',()=>field.select()));
             body.querySelectorAll('[data-wizard-action]').forEach(btn=>btn.addEventListener('click',async()=>{
@@ -4111,15 +4201,18 @@
                 const index=data.index,row=data.rows[index];
                 const field=body.querySelector(`[data-wizard-copy-field="${action}"]`);
                 const value=action==='member'?`${row.name} [${row.id}]`:row.pay;
-                try {
-                    await copyPaymentText(value);
-                    if(!panel.isConnected || data.index!==index) return;
-                    transition({copied:{...data.copied,[row.id]:{...data.copied[row.id],[action]:true}}});
-                    const status=body.querySelector('[data-wizard-status]');if(status)status.textContent='Copied to clipboard. Paste into Torn and confirm manually.';
-                } catch(err) {
-                    if(!panel.isConnected || data.index!==index) return;
-                    field?.select();const status=body.querySelector('[data-wizard-status]');if(status)status.textContent=err.message || 'Copy failed; select and copy the displayed value.';
-                }
+                // Fill synchronously on the user's click; still attempt clipboard copy if no field is found.
+                const filled=prefillPaymentField(action,value);
+                let copiedOk=false;
+                try { await copyPaymentText(value); copiedOk=true; } catch { /* manual fallback below */ }
+                if(!panel.isConnected || data.index!==index) return;
+                if(copiedOk) transition({copied:{...data.copied,[row.id]:{...data.copied[row.id],[action]:true}}});
+                const status=body.querySelector('[data-wizard-status]');
+                if(status) status.textContent=filled
+                    ? (copiedOk?'Copied and filled Torn’s field. ':'Filled Torn’s field; clipboard unavailable. ')+'Verify the recipient and amount before confirming manually.'
+                    : copiedOk?'Copied. No unambiguous visible payment field was found or Torn rejected the value. Open the payment form and paste manually if needed.'
+                    : 'Unable to fill or copy. Open the payment form and select/copy the displayed value manually.';
+                if(!filled && !copiedOk && !paymentTouchMode()) field?.select();
             }));
         }
         render();
