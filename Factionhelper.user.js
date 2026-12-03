@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Faction Helper
 // @namespace    https://www.torn.com/
-// @version      1.7.14
+// @version      1.7.17
 // @description  Faction scanner with 1-12 month rolling presets plus temporary Custom scans, Basic/Fast or detailed war-data modes, a rolling 12-month master local data cache, optional accurate per-chain reports, a separate faction-members panel, per-member war/chain/OC/Xanax stats, themed panels, and Torn faction integration.
 // @author       BackFromTheDead Gaming
 // @match        https://www.torn.com/*
@@ -18,7 +18,7 @@
 
     const APP = {
         name: 'Faction Helper',
-        version: '1.7.14',
+        version: '1.7.17',
         keyStorage: 'bftd_fws_api_key_v1',
         cacheStorage: 'bftd_fws_stats_cache_v5',
         xanaxCacheStorage: 'bftd_fws_xanax_cache_v1',
@@ -53,7 +53,8 @@
         detailedWarData: Boolean(GM_getValue(APP.detailedWarDataStorage, true)),
         search: '',
         payoutAmount: '',
-        payoutMinimumWars: '0',
+        payoutParticipationPercent: 0,
+        payoutTenureMonths: 0,
         currentMember: null,
         mainPanel: null,
         statsPanel: null,
@@ -3784,7 +3785,11 @@
                 if (row) row.hitsByWar.set(warId,hits);
             }
         }
-        if (detailed) {
+        // Completed in-range war reports already contain the authoritative totals.
+        // Only wars that need date-filtered logs should depend on attack matching.
+        // A stray ranked-war flag must never invalidate independent report totals.
+        let unrelatedRankedHits = 0;
+        if (detailed && partialWars.length) {
             const seen = new Set();
             for (const attack of attackScan.attacks || []) {
                 const ended = attackEndTs(attack);
@@ -3795,12 +3800,29 @@
                 const result = attackResult(attack).toLowerCase();
                 const success = result !== 'assist' && result !== 'interrupted' && attack?.is_interrupted !== true && (SUCCESS_RESULTS.has(result) || (num(attack?.respect_gain ?? attack?.respect) > 0 && !FAILURE_RESULTS.has(result)));
                 if (!success) continue;
+                const ownFaction = Number(state.faction?.id || 0);
+                const attackerFaction = attackerFactionId(attack);
+                // History is requested as outgoing; reject explicit contradictory
+                // faction metadata, but keep older records with no faction ID.
+                if (ownFaction && attackerFaction && attackerFaction !== ownFaction) continue;
                 const defender = defenderFactionId(attack);
                 const flagged = attackIsRankedWar(attack) || num(attack?.modifiers?.war,1) > 1.00001;
                 const overlapping = wars.filter(w=>attackOverlapsWar(attack,w));
-                const war = overlapping.find(w=>defender && Number(w.opponentId) === Number(defender)) || (flagged && overlapping.length === 1 ? overlapping[0] : null);
+                const exact = overlapping.filter(w=>defender && Number(w.opponentId) === Number(defender));
+                // Only infer an opponent when metadata is missing, never when a
+                // known defender faction contradicts a known war opponent.
+                const inferred = flagged && overlapping.length === 1 && (!defender || !Number(overlapping[0].opponentId)) ? overlapping[0] : null;
+                const war = exact.length === 1 ? exact[0] : exact.length === 0 ? inferred : null;
                 if (!war) {
-                    if (flagged) return {...base,error:'A ranked-war hit could not be matched to a verified war. Refresh the scan before calculating a payout.'};
+                    if (!flagged) continue;
+                    const possible = partialWars.filter(w=>!defender || !Number(w.opponentId) || Number(w.opponentId) === Number(defender));
+                    if (possible.length) {
+                        return {...base,error:`Ranked-war hit ${attackKey || '(unknown ID)'} at ${dateTime(ended)} could not be verified against a war requiring date-filtered hits (candidate war IDs: ${possible.map(w=>w.id).join(', ')}). Run a fresh Detailed War Data scan. If it repeats, report this attack and war ID; no unverified payout was calculated.`};
+                    }
+                    // All partial-war opponents are known and different: this
+                    // hit cannot contribute to any log-based payout. Completed
+                    // wars are already accounted for independently by reports.
+                    unrelatedRankedHits++;
                     continue;
                 }
                 const warId = String(war.id);
@@ -3816,6 +3838,7 @@
         });
         base.fullWars = fullReports.size;
         base.partialWars = partialWars.length;
+        base.unrelatedRankedHits = unrelatedRankedHits;
         return base;
     }
 
@@ -3827,28 +3850,59 @@
         return amount;
     }
 
-    function parsePayoutMinimumWars(input) {
-        const text = String(input ?? '').trim();
-        if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) throw new Error('Enter a non-negative whole number for Minimum Wars (0 disables the requirement).');
-        return Number(text);
+    // Derive eligibility from the same frozen scan statistics used by the
+    // member panel, not from today's roster or the separate payout hit count.
+    function payoutEligibilityStats(cached, row, membersById, participationPercent) {
+        const member = membersById.get(row.id) || {id:row.id};
+        const stat = cached.aggregates?.[row.id] || freshAgg();
+        const tenure = memberFactionTenure(member,cached.range,cached.generatedAt,cached.membershipHistory || null);
+        const knownMembership = tenure.intervals.length > 0 && (row.current || !tenure.intervals.some(i=>i.ongoing));
+        const wars = Array.isArray(cached.warSummary?.wars) && knownMembership
+            ? memberWarsInFaction(tenure,cached.warSummary.wars,Math.floor(num(cached.generatedAt,Date.now())/1000),cached.range,stat.warBreakdown) : null;
+        const warsInFaction = wars === null ? null : wars.length;
+        const warsWithWarHits = cached.aggregates?.[row.id] && stat.warsWithWarHits != null ? Number(stat.warsWithWarHits) : null;
+        const requiredWars = warsInFaction === null ? null : Math.floor(warsInFaction*participationPercent/100);
+        return {warsInFaction,warsWithWarHits,requiredWars,tenureDays:knownMembership ? tenure.days : null,tenureUncertain:tenure.uncertain};
     }
 
-    function calculatePayoutRows(snapshot, amount, minimumWars = 0) {
-        if (!Number.isSafeInteger(minimumWars) || minimumWars < 0) throw new Error('Invalid minimum wars requirement.');
+    function validPayoutFilters(percent, months) {
+        return Number.isInteger(percent) && percent >= 0 && percent <= 100 && percent % 10 === 0 && Number.isInteger(months) && months >= 0 && months <= 60;
+    }
+    function payoutMonthLabel(months) {
+        return months ? `${months} month${months===1?'':'s'} (${months*30} days)` : 'None';
+    }
+    function payoutFilterLabel(filters) {
+        return `War participation: ${filters.participationPercent ? filters.participationPercent+'%' : 'None'} • Minimum membership: ${payoutMonthLabel(filters.tenureMonths)}`;
+    }
+    function payoutFilterOptions(max, step, selected, label) {
+        return Array.from({length:max/step+1},(_,i)=>i*step).map(value=>`<option value="${value}" ${value===selected?'selected':''}>${value?label(value):'None'}</option>`).join('');
+    }
+
+    function calculatePayoutRows(snapshot, amount, filters = {}, cached = {}) {
+        const participationPercent = filters.participationPercent ?? 0;
+        const tenureMonths = filters.tenureMonths ?? 0;
+        if (!validPayoutFilters(participationPercent,tenureMonths)) throw new Error('Invalid payout requirements. Select a valid percentage and membership duration.');
+        const requireParticipation = participationPercent > 0;
+        const requireTenure = tenureMonths > 0;
         if (!snapshot || snapshot.version !== 1 || snapshot.error || !Array.isArray(snapshot.rows)) throw new Error(snapshot?.error || 'Run a fresh scan to prepare payout data.');
+        if ((requireParticipation || requireTenure) && (!Array.isArray(cached.membersSnapshot) || !cached.membersSnapshot.length || !cached.membershipHistory || !Number.isFinite(cached.generatedAt) || !cached.range || (requireParticipation && (!cached.aggregates || !Array.isArray(cached.warSummary?.wars))))) throw new Error('This scan lacks membership or war eligibility data. Run a fresh scan before using the payout filters.');
+        const membersById = new Map((cached.membersSnapshot || []).map(m=>[Number(m.id),m]));
         const ids = new Set();
         const validatedRows = snapshot.rows.map(row=>{
             if (!Number.isSafeInteger(row.id) || row.id <= 0 || ids.has(row.id) || !Number.isSafeInteger(row.hits) || row.hits < 0 || !Number.isSafeInteger(row.wars) || row.wars < 0 || !Number.isSafeInteger(row.highest) || row.highest < 0 || row.highest > row.hits || row.wars > row.hits || (row.hits > 0 && (!row.wars || !row.highest)) || (!row.hits && (row.wars || row.highest))) throw new Error('Invalid saved payout data. Run a new scan.');
             ids.add(row.id);
-            return {...row,pay:0n,remainder:0n};
+            const eligibility = (requireParticipation || requireTenure) ? payoutEligibilityStats(cached,row,membersById,participationPercent) : null;
+            const participationOK = !requireParticipation || (eligibility.requiredWars !== null && Number.isSafeInteger(eligibility.warsWithWarHits) && eligibility.warsWithWarHits >= eligibility.requiredWars);
+            const tenureOK = !requireTenure || (eligibility.tenureDays !== null && eligibility.tenureDays >= tenureMonths*30);
+            return {...row,eligibility,eligible:participationOK && tenureOK,pay:0n,remainder:0n};
         });
         // Eligibility is based on distinct wars with hits, not attendance or
         // total hits. Keep the entire scan hit count for every eligible member.
-        const rows = validatedRows.filter(row=>row.wars >= minimumWars);
-        const excluded = validatedRows.filter(row=>row.wars < minimumWars);
+        const rows = validatedRows.filter(row=>row.eligible);
+        const excluded = validatedRows.filter(row=>!row.eligible);
         const excludedHits = excluded.reduce((sum,row)=>sum+BigInt(row.hits),0n);
         const totalHits = rows.reduce((sum,row)=>sum+BigInt(row.hits),0n);
-        if (!totalHits) throw new Error(minimumWars > 0 ? `No members with war hits meet the minimum requirement of ${minimumWars} wars. Lower Minimum Wars and calculate again.` : 'No qualifying ranked-war hits were recorded in this scan.');
+        if (!totalHits) throw new Error(requireParticipation || requireTenure ? 'No members with war hits meet the enabled requirements. Change the dropdown requirements and calculate again.' : 'No qualifying ranked-war hits were recorded in this scan.');
         let unallocated = amount;
         for (const row of rows) {
             const product = amount*BigInt(row.hits);
@@ -3861,28 +3915,33 @@
         const remainderOrder = rows.filter(row=>row.hits>0).sort((a,b)=>a.remainder===b.remainder ? a.id-b.id : a.remainder>b.remainder ? -1 : 1);
         for (let i=0; unallocated>0n; i++,unallocated--) remainderOrder[i].pay++;
         rows.sort((a,b)=>b.hits-a.hits || a.id-b.id);
-        return {rows,totalHits,amount,minimumWars,excludedCount:excluded.length,excludedHits};
+        return {rows,totalHits,amount,participationPercent,tenureMonths,requireParticipation,requireTenure,excludedCount:excluded.length,excludedHits};
     }
 
     function payoutCalculatorMarkup(cached) {
         const snapshot = cached.payoutSnapshot;
         const error = !snapshot || snapshot.version !== 1 || snapshot.from !== cached.range.from || snapshot.to !== cached.range.to ? 'Run a fresh scan to prepare date-accurate payout data. Existing cached member stats are unchanged.' : snapshot.error;
         return `<div class="bftd-fws-card">
-            <div style="font-weight:800;margin-bottom:6px">WAR PAYOUT CALCULATOR</div>
-            <div class="bftd-fws-note" style="margin-bottom:8px">Split a total Torn-dollar payout by each member's successful ranked-war hits within ${esc(dateTime(cached.range.from))} → ${esc(dateTime(cached.range.to))}. Minimum Wars counts distinct wars with at least one hit in this scan. Members below the minimum are excluded; eligible members receive credit for all their scan war hits, regardless of the member search.</div>
+            <div style="font-weight:800;margin-bottom:6px">End Of Year Bonus Calculator</div>
+            <div class="bftd-fws-note" style="margin-bottom:8px">Split a total Torn-dollar payout by each member's successful ranked-war hits within ${esc(dateTime(cached.range.from))} → ${esc(dateTime(cached.range.to))}. Optional filters use recorded membership and war statistics from this saved scan. Eligible members receive credit for ALL their scan war hits, regardless of the member search.</div>
             <div class="bftd-fws-row wrap" style="align-items:center">
-                <div style="display:flex;flex:1 1 260px;min-width:0;gap:8px;align-items:flex-end">
-                    <div style="flex:1 1 0;min-width:0">
+                <div style="display:flex;flex:1 1 420px;min-width:0;gap:8px;flex-wrap:wrap;align-items:flex-end">
+                    <div style="flex:1 1 140px;min-width:0">
                         <label for="bftd-fws-payout-amount" style="display:block;margin-bottom:4px">PAYOUT AMOUNT ($)</label>
                         <input id="bftd-fws-payout-amount" class="bftd-fws-input" type="text" inputmode="numeric" autocomplete="off" placeholder="100,000,000" value="${esc(state.payoutAmount)}" ${error?'disabled':''}>
                     </div>
-                    <div style="flex:0 1 115px;min-width:0">
-                        <label for="bftd-fws-payout-minimum-wars" style="display:block;margin-bottom:4px">MINIMUM WARS</label>
-                        <input id="bftd-fws-payout-minimum-wars" class="bftd-fws-input" type="text" inputmode="numeric" autocomplete="off" placeholder="0" title="Minimum distinct wars with hits; 0 disables the requirement" value="${esc(state.payoutMinimumWars)}" ${error?'disabled':''}>
+                    <div style="flex:1 1 140px;min-width:0">
+                        <label for="bftd-fws-payout-participation" style="display:block;margin-bottom:4px">MIN. WAR PARTICIPATION</label>
+                        <select id="bftd-fws-payout-participation" class="bftd-fws-select" ${error?'disabled':''}>${payoutFilterOptions(100,10,state.payoutParticipationPercent,v=>v+'%')}</select>
+                    </div>
+                    <div style="flex:1 1 140px;min-width:0">
+                        <label for="bftd-fws-payout-tenure" style="display:block;margin-bottom:4px">MIN. FACTION MEMBERSHIP</label>
+                        <select id="bftd-fws-payout-tenure" class="bftd-fws-select" ${error?'disabled':''}>${payoutFilterOptions(60,1,state.payoutTenureMonths,v=>v+' month'+(v===1?'':'s'))}</select>
                     </div>
                 </div>
                 <button id="bftd-fws-payout-calculate" class="bftd-fws-btn" ${error?'disabled':''}>CALCULATE</button>
             </div>
+            <div class="bftd-fws-note" style="margin-top:8px">Required wars = membership wars × selected percentage, rounded down (30% of 11 wars = 3 required). Each month = 30 cumulative recorded faction days, excluding absences. None disables that filter; both selected = both required. Unknown membership data cannot qualify for an enabled filter; historical estimates may be incomplete.</div>
             ${error?`<div class="bftd-fws-note" style="margin-top:8px">${esc(error)}</div>`:''}
             <div id="bftd-fws-payout-error" class="bftd-fws-error" style="margin-top:7px" hidden></div>
         </div>`;
@@ -3890,12 +3949,14 @@
 
     function bindPayoutCalculator(body, cached) {
         const input = body.querySelector('#bftd-fws-payout-amount');
-        const minimumInput = body.querySelector('#bftd-fws-payout-minimum-wars');
+        const participationInput = body.querySelector('#bftd-fws-payout-participation');
+        const tenureInput = body.querySelector('#bftd-fws-payout-tenure');
         const button = body.querySelector('#bftd-fws-payout-calculate');
         const error = body.querySelector('#bftd-fws-payout-error');
         input?.addEventListener('input',()=>{state.payoutAmount=input.value; if(error) error.hidden=true;});
-        minimumInput?.addEventListener('input',()=>{state.payoutMinimumWars=minimumInput.value; if(error) error.hidden=true;});
-        for (const field of [input,minimumInput]) field?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();button?.click();}});
+        participationInput?.addEventListener('change',()=>{state.payoutParticipationPercent=Number(participationInput.value); if(error) error.hidden=true; document.getElementById('bftd-fws-payout')?.remove();});
+        tenureInput?.addEventListener('change',()=>{state.payoutTenureMonths=Number(tenureInput.value); if(error) error.hidden=true; document.getElementById('bftd-fws-payout')?.remove();});
+        input?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();button?.click();}});
         button?.addEventListener('click',()=>{
             try {
                 const range = getPresetRange();
@@ -3905,8 +3966,7 @@
                 const snapshot = cached.payoutSnapshot;
                 if (!snapshot || snapshot.from !== cached.range.from || snapshot.to !== cached.range.to) throw new Error('Run a new scan to prepare payout data.');
                 const amount = parsePayoutAmount(input.value);
-                const minimumWars = parsePayoutMinimumWars(minimumInput.value);
-                const result = calculatePayoutRows(snapshot,amount,minimumWars);
+                const result = calculatePayoutRows(snapshot,amount,{participationPercent:Number(participationInput.value),tenureMonths:Number(tenureInput.value)},cached);
                 if(error) error.hidden=true;
                 openPayoutResults(cached,result);
             } catch(err) {
@@ -3931,14 +3991,14 @@
             <div style="font-weight:800;margin-bottom:6px">PAYOUT SUMMARY</div>
             <div class="bftd-fws-note" style="margin-bottom:8px">${esc(dateTime(cached.range.from))} → ${esc(dateTime(cached.range.to))}</div>
             <div class="bftd-fws-grid">
-                ${stat('TOTAL PAYOUT',money(result.amount))}${stat('ELIGIBLE WAR HITS',result.totalHits.toLocaleString('en-US'))}${stat('APPROX. PAY PER HIT',rate)}${stat('MEMBERS WITH HITS',fmt(paid))}${stat('TOTAL DISTRIBUTED',money(distributed))}${stat('UNALLOCATED',money(result.amount-distributed))}${stat('MINIMUM WARS',fmt(result.minimumWars))}${stat('MEMBERS EXCLUDED',fmt(result.excludedCount))}${stat('EXCLUDED WAR HITS',result.excludedHits.toLocaleString('en-US'))}
+                ${stat('TOTAL PAYOUT',money(result.amount))}${stat('ELIGIBLE WAR HITS',result.totalHits.toLocaleString('en-US'))}${stat('APPROX. PAY PER HIT',rate)}${stat('MEMBERS WITH HITS',fmt(paid))}${stat('TOTAL DISTRIBUTED',money(distributed))}${stat('UNALLOCATED',money(result.amount-distributed))}${stat('MIN. WAR PARTICIPATION',result.participationPercent?result.participationPercent+'%':'None')}${stat('MIN. FACTION MEMBERSHIP',payoutMonthLabel(result.tenureMonths))}${stat('MEMBERS EXCLUDED',fmt(result.excludedCount))}${stat('EXCLUDED WAR HITS',result.excludedHits.toLocaleString('en-US'))}
             </div>
-            <div class="bftd-fws-note" style="margin-top:8px">${fmt(cached.payoutSnapshot.fullWars)} full war report(s) • ${fmt(cached.payoutSnapshot.partialWars)} war(s) using date-filtered attack logs. Wars counted below are wars with at least one qualifying hit. Only members meeting the minimum are shown and their full scan hit totals are used. Former members are subject to the same requirement. ${result.minimumWars===0?'Minimum 0 preserves zero-hit members at $0. ':'Excluded members and their hits receive no allocation. '} Whole-dollar rounding distributes the exact entered amount. No payments are sent.</div>
+            <div class="bftd-fws-note" style="margin-top:8px">${fmt(cached.payoutSnapshot.fullWars)} full war report(s) • ${fmt(cached.payoutSnapshot.partialWars)} war(s) using date-filtered attack logs. ${cached.payoutSnapshot.unrelatedRankedHits ? `${fmt(cached.payoutSnapshot.unrelatedRankedHits)} unmatched flagged hit(s) had a different known opponent from every log-based war and were not added to the payout. ` : ''}Wars counted below are wars with at least one qualifying hit. Only members meeting all enabled filters are shown and their full scan hit totals are used. Former members are subject to the same requirements. ${!result.requireParticipation&&!result.requireTenure?'Both filters off preserves zero-hit members at $0. ':'Excluded members and their hits receive no allocation. Unknown membership data is excluded; recorded historical estimates may be incomplete. '} Whole-dollar rounding distributes the exact entered amount. No payments are sent.</div>
         </div>
         <div class="bftd-fws-card"><button id="bftd-fws-open-payment-wizard" class="bftd-fws-btn" type="button">OPEN PAYMENT WIZARD</button><div class="bftd-fws-note" style="margin-top:6px">Opens Torn faction controls in this tab. Only positive payouts are copied; payments remain manual.</div><div id="bftd-fws-payment-launch-error" class="bftd-fws-error" hidden></div></div>
         ${result.rows.map(row=>`<div class="bftd-fws-card">
             <div class="bftd-fws-row wrap" style="margin-bottom:8px"><div class="bftd-fws-grow"><div class="bftd-fws-member-name">${esc(row.name)} [${esc(row.id)}]</div>${row.current?'':'<div class="bftd-fws-note">Not on scanned current roster</div>'}</div></div>
-            <div class="bftd-fws-grid">${stat('WAR HITS',fmt(row.hits))}${stat('WARS WITH HITS',fmt(row.wars))}${stat('HIGHEST HITS IN 1 WAR',fmt(row.highest))}${stat('MEMBER PAYOUT',money(row.pay))}</div>
+            <div class="bftd-fws-grid">${stat('WAR HITS',fmt(row.hits))}${stat('WARS WITH HITS',fmt(row.wars))}${stat('HIGHEST HITS IN 1 WAR',fmt(row.highest))}${stat('MEMBER PAYOUT',money(row.pay))}${result.requireParticipation?stat('WARS MEMBER WAS IN FACTION',row.eligibility.warsInFaction)+stat('WARS WITH WAR HITS (MEMBER STATS)',row.eligibility.warsWithWarHits)+stat(`REQUIRED WARS (${result.participationPercent}% ROUNDED DOWN)`,row.eligibility.requiredWars):''}${result.requireTenure?stat('DAYS IN FACTION (RECORDED)',String(row.eligibility.tenureDays)+(row.eligibility.tenureUncertain?'*':'')):''}</div>
         </div>`).join('')}`;
         body.querySelector('#bftd-fws-open-payment-wizard')?.addEventListener('click',()=>{
             const error=body.querySelector('#bftd-fws-payment-launch-error');
@@ -3956,12 +4016,13 @@
     }
     function makePaymentWizard(cached,result,faction) {
         const rows = result.rows.filter(row=>row.pay>0n).map(row=>({id:row.id,name:String(row.name || `Player ${row.id}`),pay:String(row.pay),hits:row.hits,wars:row.wars,current:!!row.current}));
-        const data = {version:1,createdAt:Date.now(),factionId:Number(faction?.id),factionName:String(faction?.name || 'Faction'),from:cached.range.from,to:cached.range.to,amount:String(result.amount),minimumWars:result.minimumWars,rows,accepted:false,index:-1,copied:{}};
+        const data = {version:1,createdAt:Date.now(),factionId:Number(faction?.id),factionName:String(faction?.name || 'Faction'),from:cached.range.from,to:cached.range.to,amount:String(result.amount),minimumWars:0,participationPercent:result.participationPercent,tenureMonths:result.tenureMonths,rows,accepted:false,index:-1,copied:{}};
         validatePaymentWizard(data);
         return data;
     }
     function validatePaymentWizard(data) {
         if (!data || data.version!==1 || !Number.isSafeInteger(data.factionId) || data.factionId<=0 || !Number.isSafeInteger(data.createdAt) || !Number.isSafeInteger(data.from) || !Number.isSafeInteger(data.to) || data.to<data.from || !Number.isSafeInteger(data.minimumWars) || data.minimumWars<0 || !Array.isArray(data.rows) || !data.rows.length || !Number.isInteger(data.index) || data.index< -1 || data.index>data.rows.length || typeof data.accepted!=='boolean' || (!data.accepted && data.index!==-1) || !data.copied || typeof data.copied!=='object' || Array.isArray(data.copied) || !/^\d+$/.test(data.amount)) throw new Error('Invalid payment wizard data. Recalculate the payout.');
+        if (('participationPercent' in data || 'tenureMonths' in data) && (!validPayoutFilters(data.participationPercent,data.tenureMonths) || data.minimumWars!==0)) throw new Error('Invalid payment filters. Recalculate the payout.');
         const ids = new Set();
         let total=0n;
         for (const row of data.rows) {
@@ -4025,7 +4086,7 @@
             catch(err) { const status=body.querySelector('[data-wizard-status]');if(status) status.textContent=err.message; }
         }
         function render() {
-            const info=`<div class="bftd-fws-note">${esc(data.factionName)} [${data.factionId}] • ${esc(dateTime(data.from))} → ${esc(dateTime(data.to))}<br>${data.rows.length} recipients • ${money(data.amount)} • Minimum wars: ${data.minimumWars}</div>`;
+            const info=`<div class="bftd-fws-note">${esc(data.factionName)} [${data.factionId}] • ${esc(dateTime(data.from))} → ${esc(dateTime(data.to))}<br>${data.rows.length} recipients • ${money(data.amount)} • ${'participationPercent' in data ? payoutFilterLabel(data) : `Minimum wars: ${data.minimumWars}`}</div>`;
             const button=(action,label,extra='')=>`<button type="button" class="bftd-fws-btn ${extra}" data-wizard-action="${action}">${label}</button>`;
             const status='<div class="bftd-fws-note" data-wizard-status role="status" style="margin-top:8px"></div>';
             if(data.index===-1) {
