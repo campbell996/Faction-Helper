@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Faction Helper
 // @namespace    https://www.torn.com/
-// @version      1.7.10
+// @version      1.7.14
 // @description  Faction scanner with 1-12 month rolling presets plus temporary Custom scans, Basic/Fast or detailed war-data modes, a rolling 12-month master local data cache, optional accurate per-chain reports, a separate faction-members panel, per-member war/chain/OC/Xanax stats, themed panels, and Torn faction integration.
 // @author       BackFromTheDead Gaming
 // @match        https://www.torn.com/*
@@ -18,7 +18,7 @@
 
     const APP = {
         name: 'Faction Helper',
-        version: '1.7.10',
+        version: '1.7.14',
         keyStorage: 'bftd_fws_api_key_v1',
         cacheStorage: 'bftd_fws_stats_cache_v5',
         xanaxCacheStorage: 'bftd_fws_xanax_cache_v1',
@@ -52,6 +52,8 @@
         includeChains: Boolean(GM_getValue(APP.includeChainsStorage, false)),
         detailedWarData: Boolean(GM_getValue(APP.detailedWarDataStorage, true)),
         search: '',
+        payoutAmount: '',
+        payoutMinimumWars: '0',
         currentMember: null,
         mainPanel: null,
         statsPanel: null,
@@ -397,7 +399,7 @@
     }
 
     async function getMasterCacheStats() {
-        const [attacks, wars, warReports, chains, chainReports, crimes, armory, attackCoverage, warCoverage, chainCoverage, crimeCoverage, armoryCoverage, meta] = await Promise.all([
+        const [attacks, wars, warReports, chains, chainReports, crimes, armory, attackCoverage, warCoverage, chainCoverage, crimeCoverage, armoryCoverage, membership, membershipCoverage, meta] = await Promise.all([
             historyCountType('attacks'),
             historyCountType('wars'),
             historyCountType('warReports'),
@@ -410,11 +412,13 @@
             historyGetCoverage('chains'),
             historyGetCoverage('crimes'),
             historyGetCoverage('armory'),
+            historyCountType('membership'),
+            historyGetCoverage('membership'),
             historyGetRecordById('masterMeta', 'latest')
         ]);
         return {
             attacks, wars, warReports, chains, chainReports, crimes, armory,
-            attackCoverage, warCoverage, chainCoverage, crimeCoverage, armoryCoverage,
+            attackCoverage, warCoverage, chainCoverage, crimeCoverage, armoryCoverage, membership, membershipCoverage,
             updatedAt: num(meta?.updatedAt),
             completedScans: Math.max(0, num(meta?.completedScans))
         };
@@ -526,8 +530,8 @@
     }
 
 
-    const MASTER_CACHE_EXPORT_TYPES = ['attacks', 'wars', 'warReports', 'chains', 'chainReports', 'crimes', 'armory'];
-    const MASTER_CACHE_COVERAGE_TYPES = ['attacks', 'wars', 'chains', 'crimes', 'armory'];
+    const MASTER_CACHE_EXPORT_TYPES = ['attacks', 'wars', 'warReports', 'chains', 'chainReports', 'crimes', 'armory', 'membership'];
+    const MASTER_CACHE_COVERAGE_TYPES = ['attacks', 'wars', 'chains', 'crimes', 'armory', 'membership'];
 
     async function pruneMasterCacheToRollingWindow() {
         const db = await openHistoryDb();
@@ -645,7 +649,8 @@
             ['chains', records.chains, row => row?.id, row => row?.start],
             ['chainReports', records.chainReports, row => row?.id, row => row?.ts || row?.start],
             ['crimes', records.crimes, row => row?.id, row => row?.executed_at],
-            ['armory', records.armory, row => row?.id, row => row?.timestamp]
+            ['armory', records.armory, row => row?.id, row => row?.timestamp],
+            ['membership', records.membership, row => row?.id, row => row?.timestamp]
         ];
         for (const [type, rows, idGetter, tsGetter] of specs) {
             if (!Array.isArray(rows) || !rows.length) continue;
@@ -1485,6 +1490,22 @@
                 top:80px;
                 left:24px;
             }
+            #bftd-fws-payment-wizard {
+                width:min(420px,calc(100vw - 16px));height:min(680px,calc(100vh - 24px));top:12px;right:12px;
+            }
+            #bftd-fws-payment-wizard .bftd-fws-input { display:block;width:100%;margin:5px 0; }
+            #bftd-fws-payment-wizard .fh-wizard-warning { border:2px solid #e4a53d !important; border-radius:8px; }
+            #bftd-fws-payment-wizard .fh-wizard-attention { animation:fhWizardPulse 1.5s ease-in-out infinite; }
+            @keyframes fhWizardPulse { 50% { box-shadow:0 0 12px #e4a53d; } }
+            @media(max-width:700px) { #bftd-fws-payment-wizard { width:min(360px,calc(100vw - 16px));height:min(420px,52vh);top:8px;right:8px; } }
+            @media(prefers-reduced-motion:reduce) { #bftd-fws-payment-wizard .fh-wizard-attention { animation:none; } }
+            #bftd-fws-payout {
+                width:min(680px,calc(100vw - 40px));
+                height:min(720px,calc(100vh - 70px));
+                top:80px;
+                left:60px;
+            }
+            #bftd-fws-payout .bftd-fws-stat .v { overflow-wrap:anywhere; }
             #bftd-fws-members-panel {
                 width:min(560px,calc(100vw - 40px));
                 height:min(660px,calc(100vh - 70px));
@@ -1836,7 +1857,7 @@
                     max-width:calc(100vw - 6px) !important;
                     max-height:calc(100vh - 6px) !important;
                 }
-                #bftd-fws-main,#bftd-fws-stats,#bftd-fws-members-panel,#bftd-fws-cache {
+                #bftd-fws-main,#bftd-fws-stats,#bftd-fws-members-panel,#bftd-fws-cache,#bftd-fws-payout {
                     width:calc(100vw - 16px);
                     height:calc(100vh - 28px);
                     top:8px;
@@ -2289,6 +2310,7 @@
             member?.faction?.days
         ];
         for (const value of candidates) {
+            if (value === null || value === undefined || value === '') continue;
             const days = Number(value);
             if (Number.isFinite(days) && days >= 0) return Math.floor(days);
         }
@@ -2314,39 +2336,87 @@
         return 0;
     }
 
-    function memberFactionTenure(member, range, generatedAt = Date.now()) {
-        const referenceTs = Math.floor(num(generatedAt, Date.now()) / 1000);
-        let days = directFactionDays(member);
-        let joinedTs = explicitFactionJoinTimestamp(member);
-        let estimated = false;
-
-        if (!joinedTs && days !== null) {
-            joinedTs = Math.max(0, referenceTs - (days * 86400));
-            estimated = true;
+    // Membership news records the join/leave transitions; the member endpoint
+    // only describes the CURRENT uninterrupted spell. Keep separate intervals.
+    function memberFactionTenure(member, range, generatedAt = Date.now(), history = null) {
+        const referenceTs = Math.floor(num(history?.to, 0) || num(generatedAt, Date.now()) / 1000);
+        const directDays = directFactionDays(member);
+        const explicit = explicitFactionJoinTimestamp(member);
+        let currentJoin = explicit || (directDays === null ? 0 : referenceTs - directDays * 86400);
+        let estimated = !explicit && Boolean(currentJoin);
+        const intervals = [];
+        const absences = [];
+        const events = (history?.events || []).filter(e => Number(e.memberId) === Number(member.id) && e.timestamp <= referenceTs)
+            .sort((a,b) => a.timestamp - b.timestamp || (a.action === b.action ? 0 : a.action === 'leave' ? -1 : 1));
+        const unique = events.filter((e,i) => !i || e.timestamp !== events[i-1].timestamp || e.action !== events[i-1].action);
+        const last = unique[unique.length - 1];
+        let uncertain = !history || Boolean(history?.unparsed);
+        if (last?.action === 'join') {
+            // News has an exact timestamp. Prefer it when consistent with the
+            // current spell (days_in_faction is rounded down by Torn).
+            if (!currentJoin || Math.abs(last.timestamp - currentJoin) <= 86400 || last.timestamp >= currentJoin) {
+                currentJoin = last.timestamp;
+                estimated = false;
+            } else uncertain = true;
         }
-        if (days === null && joinedTs) {
-            days = Math.max(0, Math.floor((referenceTs - joinedTs) / 86400));
+        if (currentJoin && last?.action !== 'join') {
+            if (!last || currentJoin >= last.timestamp) {
+                unique.push({action:'join', timestamp:currentJoin, estimated});
+            } else {
+                // A missing rejoin record conflicts with the roster. Do not
+                // manufacture a date or count the intervening absence.
+                uncertain = true;
+            }
+        } else if (currentJoin && last?.action === 'join' && last.timestamp < currentJoin) {
+            unique.push({action:'join', timestamp:currentJoin, estimated});
         }
-
-        const joinedDuringPeriod = joinedTs
-            ? joinedTs >= num(range?.from) && joinedTs <= num(range?.to)
-            : null;
-
-        return { days, joinedTs, estimated, joinedDuringPeriod };
+        let open = null;
+        let left = null;
+        for (const event of unique) {
+            if (event.action === 'join') {
+                if (open) { uncertain = true; open = null; }
+                if (left !== null) {
+                    absences.push({leftTs:left, rejoinedTs:event.timestamp, estimated:Boolean(event.estimated)});
+                    left = null;
+                }
+                open = {start:event.timestamp, estimated:Boolean(event.estimated), inferred:false};
+            } else if (event.action === 'leave') {
+                if (open) {
+                    if (event.timestamp >= open.start) intervals.push({...open, end:event.timestamp, ongoing:false});
+                    open = null;
+                } else if (!intervals.length && left === null && history?.from && history.from <= event.timestamp) {
+                    // First visible event is a departure: membership existed
+                    // before it, but the actual original join is unavailable.
+                    intervals.push({start:history.from, end:event.timestamp, ongoing:false, estimated:true, inferred:true});
+                    uncertain = true;
+                } else uncertain = true;
+                left = event.timestamp;
+            }
+        }
+        if (open && open.start <= referenceTs) intervals.push({...open, end:referenceTs, ongoing:true});
+        if (left !== null) absences.push({leftTs:left, rejoinedTs:0, estimated:false});
+        const seconds = intervals.reduce((sum,i) => sum + Math.max(0,i.end-i.start),0);
+        const periodSeconds = intervals.reduce((sum,i) => sum + Math.max(0, Math.min(i.end,num(range?.to)) - Math.max(i.start,num(range?.from))),0);
+        const joinedTs = currentJoin || 0;
+        const joinedDuringPeriod = joinedTs || unique.length ? unique.some(e => e.action === 'join' && e.timestamp >= num(range?.from) && e.timestamp <= num(range?.to)) : null;
+        return {days:intervals.length ? Math.floor(seconds/86400) : null, currentDays:intervals.some(i=>i.ongoing) ? Math.floor((referenceTs-intervals.find(i=>i.ongoing).start)/86400) : directDays, joinedTs, estimated,
+            joinedDuringPeriod, intervals, absences, periodDays:intervals.length ? Math.floor(periodSeconds/86400) : null,
+            historyAvailable:Boolean(history), historyFrom:history?.from || 0, historyTo:referenceTs, uncertain};
     }
 
-    function memberWarsInFaction(tenure, wars, referenceTs = Math.floor(Date.now() / 1000)) {
-        if (!tenure?.joinedTs || !Array.isArray(wars)) return null;
-        const joinedTs = num(tenure.joinedTs, 0);
-        const nowTs = num(referenceTs, Math.floor(Date.now() / 1000));
-        if (!joinedTs) return null;
-
+    function memberWarsInFaction(tenure, wars, referenceTs = Math.floor(Date.now() / 1000), range = null, breakdown = {}) {
+        if (!Array.isArray(wars)) return null;
+        const periods = tenure?.intervals || [];
+        if (!periods.length && !Object.keys(breakdown || {}).length) return null;
         return wars.filter(war => {
-            const start = num(war?.start, 0);
-            if (!start) return false;
-            const end = num(war?.end, 0) || nowTs;
-            return joinedTs <= end;
-        }).length;
+            const row = breakdown?.[String(war.id)];
+            // Positive war activity is independent evidence, even if Torn's
+            // older membership news is no longer available.
+            if (row && (row.reportMember === true || num(row.warHits) > 0 || num(row.reportAttacks) > 0 || num(row.score) > 0 || num(row.warAssists) > 0 || num(row.warRetals) > 0)) return true;
+            const start = Math.max(num(war?.start,0), num(range?.from,0));
+            const end = Math.min(num(war?.end,0) || referenceTs, num(range?.to,referenceTs), referenceTs);
+            return Boolean(war?.start) && end >= start && periods.some(i => i.start <= end && i.end > start);
+        });
     }
 
     function cloneMembersSnapshot(members = state.members) {
@@ -3097,7 +3167,7 @@
                         : `The scan first checks the Master Data Cache for the complete selected Start/End range. It loads all cached data inside that period, requests only missing coverage, writes the new records into the Master Cache, then builds the finished scan from the Master Cache across the full period. Ranked wars are processed first.${state.detailedWarData ? ' Detailed War Data is <b>ON</b>, so missing outgoing attack-history coverage is loaded next.' : ' Detailed War Data is <b>OFF</b>, so the outgoing attack-history stage is skipped and war hits come from ranked-war reports only.'}${state.includeChains ? ' Completed chains are then loaded and each missing chain report is fetched accurately one-by-one at the 2-second report pace.' : ' Chain scanning is currently <b>OFF</b>.'} Completed OCs and faction-armory Xanax actions follow.`}
                     Every successful exact range is also saved as a disposable quick-reload snapshot.
                 </div>
-                <div class="bftd-fws-ok" style="margin-top:8px"><b>ROLLING 12-MONTH MASTER DATA CACHE:</b> Ranked-war history/reports, attacks, completed chain lists/reports, completed OCs and armory logs accumulate in one reusable local browser cache covering only the rolling most recent 12 months. Before every scan, Faction Helper prunes expired data, checks the selected range against the remaining master data, requests only uncovered intervals/report IDs, and then rebuilds the result from the Master Cache. Separate quick-reload snapshots can be deleted without removing master history. <b>Custom Scans may read this cache but never add their downloaded data to it.</b></div>
+                <div class="bftd-fws-ok" style="margin-top:8px"><b>ROLLING 12-MONTH MASTER DATA CACHE:</b> Ranked-war history/reports, attacks, completed chain lists/reports, completed OCs, armory logs and membership news accumulate in one reusable local browser cache covering only the rolling most recent 12 months. Before every scan, Faction Helper prunes expired data, checks the selected range against the remaining master data, requests only uncovered intervals/report IDs, and then rebuilds the result from the Master Cache. Separate quick-reload snapshots can be deleted without removing master history. <b>Custom Scans may read this cache but never add their downloaded data to it.</b></div>
                 <div class="bftd-fws-warning" style="margin-top:8px"><b>⚠ LONGER SCANS TAKE LONGER:</b> The first scan of a large uncached period can still take significantly longer. Once that history is cached locally, overlapping scans should need far fewer Torn API calls.</div>
                 <div class="bftd-fws-scanstatus">
                     <div class="bftd-fws-grow bftd-fws-note"><b>${esc(scanStatus)}</b>${scannedRange ? `<br>${esc(dateTime(scannedRange.from))} → ${esc(dateTime(scannedRange.to))}` : ''}</div>
@@ -3126,6 +3196,7 @@
                 applyQuickRange(Number(btn.dataset.quickMonths));
                 state.currentMember = null;
                 document.getElementById('bftd-fws-stats')?.remove();
+                document.getElementById('bftd-fws-payout')?.remove();
                 state.statsPanel = null;
                 state.scanError = '';
                 state.shareMessage = '';
@@ -3139,11 +3210,13 @@
             activateCustomRange();
             state.currentMember = null;
             document.getElementById('bftd-fws-stats')?.remove();
+            document.getElementById('bftd-fws-payout')?.remove();
             state.statsPanel = null;
             state.scanError = '';
             state.shareMessage = '';
             state.shareMessageType = '';
             renderMain();
+            if (document.getElementById('bftd-fws-members-panel')) renderMemberList();
         });
         for (const selector of ['#bftd-fws-custom-start', '#bftd-fws-custom-end']) {
             body.querySelector(selector)?.addEventListener('change', event => {
@@ -3152,6 +3225,7 @@
                 else state.customEnd = event.target.value;
                 state.currentMember = null;
                 document.getElementById('bftd-fws-stats')?.remove();
+                document.getElementById('bftd-fws-payout')?.remove();
                 state.statsPanel = null;
                 state.scanError = '';
                 state.shareMessage = '';
@@ -3205,7 +3279,7 @@
         const master = await getMasterCacheStats();
         if (!body.isConnected) return;
         const masterUpdated = master.updatedAt ? new Date(master.updatedAt).toLocaleString() : 'Never';
-        const masterTotal = master.attacks + master.wars + master.warReports + master.chains + master.chainReports + master.crimes + master.armory;
+        const masterTotal = master.attacks + master.wars + master.warReports + master.chains + master.chainReports + master.crimes + master.armory + master.membership;
 
         body.innerHTML = `
             <div class="bftd-fws-card">
@@ -3222,12 +3296,13 @@
                     </div>
                 </div>
                 <div class="bftd-fws-note" style="margin-top:8px">
-                    ${fmt(master.attacks)} attack(s) • ${fmt(master.wars)} war(s) • ${fmt(master.warReports)} war report(s) • ${fmt(master.chains)} chain(s) • ${fmt(master.chainReports)} chain report(s) • ${fmt(master.crimes)} OC(s) • ${fmt(master.armory)} armory record(s)<br>
+                    ${fmt(master.attacks)} attack(s) • ${fmt(master.wars)} war(s) • ${fmt(master.warReports)} war report(s) • ${fmt(master.chains)} chain(s) • ${fmt(master.chainReports)} chain report(s) • ${fmt(master.crimes)} OC(s) • ${fmt(master.armory)} armory record(s) • ${fmt(master.membership)} membership news record(s)<br>
                     Attack coverage: ${esc(coverageSpanText(master.attackCoverage))}<br>
                     War coverage: ${esc(coverageSpanText(master.warCoverage))}<br>
                     Chain coverage: ${esc(coverageSpanText(master.chainCoverage))}<br>
                     OC coverage: ${esc(coverageSpanText(master.crimeCoverage))}<br>
                     Armory coverage: ${esc(coverageSpanText(master.armoryCoverage))}<br>
+                    Membership coverage: ${esc(coverageSpanText(master.membershipCoverage))}<br>
                     Last master update: ${esc(masterUpdated)}
                 </div>
             </div>
@@ -3280,6 +3355,7 @@
                 }
                 state.currentMember = null;
                 document.getElementById('bftd-fws-stats')?.remove();
+                document.getElementById('bftd-fws-payout')?.remove();
                 state.statsPanel = null;
                 state.scanError = '';
                 state.shareMessage = `Cached scan loaded • ${dateTime(range.from)} → ${dateTime(range.to)}.`;
@@ -3296,6 +3372,10 @@
                 const range = row?.range;
                 if (!range?.from || !range?.to) return;
                 clearPeriodCache(range);
+                if (cacheEntryMatchesRange(row,getPresetRange())) {
+                    document.getElementById('bftd-fws-payout')?.remove();
+                    if (document.getElementById('bftd-fws-members-panel')) renderMemberList();
+                }
                 state.shareMessage = `Quick scan deleted • ${dateTime(range.from)} → ${dateTime(range.to)}. Master history was kept.`;
                 state.shareMessageType = 'ok';
                 renderMain();
@@ -3380,11 +3460,12 @@
 
         const includeChains = Boolean(state.includeChains);
         const detailedWarData = Boolean(state.detailedWarData);
-        const totalStages = 3 + (detailedWarData ? 1 : 0) + (includeChains ? 1 : 0);
+        const totalStages = 4 + (detailedWarData ? 1 : 0) + (includeChains ? 1 : 0);
         state.masterWindowAnchorTo = customScan ? 0 : Math.floor(num(range.to));
         state.scanRunning = true;
         let scanSucceeded = false;
         const scanStartedAt = Date.now();
+        document.getElementById('bftd-fws-payout')?.remove();
         state.abortScan = false;
         state.scanError = '';
         state.shareMessage = '';
@@ -3393,6 +3474,11 @@
         renderMain();
 
         try {
+            setScanProgress('Refreshing current faction members…', 'Checking the latest membership roster before reconstructing earlier membership periods.');
+            const roster = await gmJson(apiUrl('/faction/members', {striptags:'true'}));
+            if (!roster?.members || typeof roster.members !== 'object') throw new Error('Torn did not return the current faction roster.');
+            state.members = normalizeMembers(roster);
+            state.memberMap = new Map(state.members.map(m=>[Number(m.id),m]));
             setScanProgress('Maintaining rolling 12-month Master Data Cache…', customScan
                 ? 'Custom Scan is read-only against Master Data. Expired master records are pruned to keep Master limited to the rolling last 12 months, but this Custom Scan will not add anything new to Master.'
                 : 'Removing master records and coverage older than exactly 12 calendar months from the current date/time before planning this scan.');
@@ -3468,6 +3554,16 @@
                 setScanProgress(`${armoryStage}/${totalStages} — Scanning faction armory Xanax…`, `${pages} new armory API page(s) • ${newsCount} record(s) • ${cacheReuse || 0} reused from master history • missing ranges ${currentRange || 0}/${missingRanges || 0}`);
             }, cachePlan.armory);
 
+            stage += 1;
+            if (state.abortScan) throw new Error('Scan cancelled.');
+            // Include transitions after historical Custom Scan ends: the roster
+            // describes membership today, not membership at the historical end.
+            const membershipRange = {from:Math.min(range.from,rollingMasterWindow().from),to:customScan ? Math.floor(scanStartedAt/1000) : range.to};
+            setScanProgress(`${stage}/${totalStages} — Loading faction membership history…`, 'Reusing cached joins and departures; downloading only missing membership-news ranges.');
+            const membershipHistory = await scanFactionMembership(membershipRange,(pages,count)=>{
+                setScanProgress(`${stage}/${totalStages} — Loading faction membership history…`, `${pages} new API page(s) • ${count} new news record(s)`);
+            });
+
             // Rolling scans build from the persistent Master Cache. Custom scans use a
             // read-through in-memory overlay for any data missing from Master.
             setScanProgress(customScan ? 'Building finished Custom Scan…' : 'Building finished scan from Master Data Cache…',
@@ -3522,7 +3618,9 @@
                         reportApiCalls: chainScan.reportApiCalls || 0,
                         reportCacheHits: chainScan.reportCacheHits || 0
                     } : null
-                }
+                },
+                membershipHistory,
+                buildPayoutSnapshot(range, warScan, attackScan, detailedWarData, state.members)
             );
             if (!customScan) {
                 await touchMasterCache(range, {
@@ -3535,7 +3633,7 @@
             if (document.getElementById('bftd-fws-cache')) renderCachedScansPanel();
 
             const completedIn = formatScanDuration(Date.now() - scanStartedAt);
-            const historyPagesFetched = num(attackScan.pageCount) + num(ocScan.pageCount) + num(armoryScan.pageCount) + (includeChains ? num(chainScan.historyPages) : 0);
+            const historyPagesFetched = num(attackScan.pageCount) + num(ocScan.pageCount) + num(armoryScan.pageCount) + num(membershipHistory.pages) + (includeChains ? num(chainScan.historyPages) : 0);
             const historyRecordsReused = num(attackScan.cacheReuseCount) + num(ocScan.cacheReuseCount) + num(armoryScan.cacheReuseCount);
             state.shareMessage = `${customScan ? 'Custom scan' : 'Scan'} completed in ${completedIn} • ${detailedWarData ? 'Detailed war data' : 'Basic/Fast war data'}${includeChains ? ` • chains included • ${num(chainScan.reportApiCalls)} new chain report call(s) • ${num(chainScan.reportCacheHits)} chain report(s) reused` : ' • chains not included'} • ${historyPagesFetched} new history API page(s) • ${historyRecordsReused} cached record(s) reused${customScan ? ' • Custom downloads were temporary and Master Data was not updated' : ''}.`;
             state.shareMessageType = '';
@@ -3600,6 +3698,7 @@
                 </div>
                 <div id="bftd-fws-member-count" class="bftd-fws-note">${esc(status)}</div>
             </div>
+            ${ready ? payoutCalculatorMarkup(cached) : ''}
             <div id="bftd-fws-members" class="bftd-fws-members">
                 ${filtered.map(m => `
                     <button class="bftd-fws-member" data-member-id="${esc(m.id)}" ${ready ? '' : 'disabled'}>
@@ -3642,6 +3741,7 @@
         });
 
         if (!ready) return;
+        bindPayoutCalculator(body, cached);
         body.querySelectorAll('[data-member-id]').forEach(btn => {
             btn.addEventListener('click', () => {
                 const memberId = Number(btn.dataset.memberId);
@@ -3649,6 +3749,323 @@
                 if (member) openStats(member);
             });
         });
+    }
+
+    // Payout snapshots are separate from the existing member stats: whole-war
+    // reports cannot safely price hits from only a portion of a ranked war.
+    function buildPayoutSnapshot(range, warScan, attackScan, detailed, members) {
+        const base = {version:1, from:range.from, to:range.to, rows:[], error:''};
+        if (warScan.payoutError) return {...base,error:warScan.payoutError};
+        const wars = warScan.payoutWars || [];
+        const reportIds = new Set(warScan.payoutReportIds || []);
+        const fullReports = new Set(wars.filter(w => w.start >= range.from && w.end > 0 && w.end <= range.to && reportIds.has(String(w.id))).map(w=>String(w.id)));
+        const partialWars = wars.filter(w=>!fullReports.has(String(w.id)));
+        if (partialWars.length && !detailed) return {...base,error:'Some wars cross the scan dates, are still active, or have no complete report. Enable Detailed War Data and run this same scan again for date-accurate payouts.'};
+        if (partialWars.length && !attackScan.payoutAttackHistoryComplete) return {...base,error:'The attack history is not verified complete. Run a new Detailed War Data scan before calculating a payout.'};
+        const rows = new Map();
+        const ensure = (id,name='') => {
+            id = Number(id);
+            if (!Number.isSafeInteger(id) || id <= 0) return null;
+            if (!rows.has(id)) rows.set(id,{id,name:String(name || ''),current:false,hitsByWar:new Map()});
+            const row = rows.get(id);
+            if (!row.name && name) row.name = String(name);
+            return row;
+        };
+        for (const member of members || []) {
+            const row = ensure(member.id,member.name);
+            if (row) row.current = true;
+        }
+        for (const [id,stat] of Object.entries(warScan.reportStats || {})) {
+            for (const [warId,data] of Object.entries(stat.wars || {})) {
+                if (!fullReports.has(warId)) continue;
+                const hits = Math.max(0,Math.floor(num(data.reportAttacks)));
+                if (!hits) continue;
+                const row = ensure(id,stat.payoutName);
+                if (row) row.hitsByWar.set(warId,hits);
+            }
+        }
+        if (detailed) {
+            const seen = new Set();
+            for (const attack of attackScan.attacks || []) {
+                const ended = attackEndTs(attack);
+                if (!ended || ended < range.from || ended > range.to) continue;
+                const attackKey = attackId(attack);
+                if (attackKey && seen.has(attackKey)) continue;
+                if (attackKey) seen.add(attackKey);
+                const result = attackResult(attack).toLowerCase();
+                const success = result !== 'assist' && result !== 'interrupted' && attack?.is_interrupted !== true && (SUCCESS_RESULTS.has(result) || (num(attack?.respect_gain ?? attack?.respect) > 0 && !FAILURE_RESULTS.has(result)));
+                if (!success) continue;
+                const defender = defenderFactionId(attack);
+                const flagged = attackIsRankedWar(attack) || num(attack?.modifiers?.war,1) > 1.00001;
+                const overlapping = wars.filter(w=>attackOverlapsWar(attack,w));
+                const war = overlapping.find(w=>defender && Number(w.opponentId) === Number(defender)) || (flagged && overlapping.length === 1 ? overlapping[0] : null);
+                if (!war) {
+                    if (flagged) return {...base,error:'A ranked-war hit could not be matched to a verified war. Refresh the scan before calculating a payout.'};
+                    continue;
+                }
+                const warId = String(war.id);
+                if (fullReports.has(warId)) continue;
+                const row = ensure(attackerId(attack),warScan.reportStats?.[attackerId(attack)]?.payoutName || attack?.attacker?.name);
+                if (!row) return {...base,error:'A ranked-war hit has no identifiable member. Payout calculation stopped.'};
+                row.hitsByWar.set(warId,(row.hitsByWar.get(warId) || 0)+1);
+            }
+        }
+        base.rows = [...rows.values()].map(row=>{
+            const counts = [...row.hitsByWar.values()];
+            return {id:row.id,name:row.name || `Player ${row.id}`,current:row.current,hits:counts.reduce((a,b)=>a+b,0),wars:counts.length,highest:counts.reduce((a,b)=>Math.max(a,b),0)};
+        });
+        base.fullWars = fullReports.size;
+        base.partialWars = partialWars.length;
+        return base;
+    }
+
+    function parsePayoutAmount(input) {
+        const text = String(input ?? '').trim().replace(/^\$\s*/, '');
+        if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text)) throw new Error('Enter a positive whole-dollar payout amount, e.g. 100,000,000.');
+        const amount = BigInt(text.replaceAll(',',''));
+        if (amount <= 0n || amount > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Enter a positive payout amount up to $9,007,199,254,740,991.');
+        return amount;
+    }
+
+    function parsePayoutMinimumWars(input) {
+        const text = String(input ?? '').trim();
+        if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) throw new Error('Enter a non-negative whole number for Minimum Wars (0 disables the requirement).');
+        return Number(text);
+    }
+
+    function calculatePayoutRows(snapshot, amount, minimumWars = 0) {
+        if (!Number.isSafeInteger(minimumWars) || minimumWars < 0) throw new Error('Invalid minimum wars requirement.');
+        if (!snapshot || snapshot.version !== 1 || snapshot.error || !Array.isArray(snapshot.rows)) throw new Error(snapshot?.error || 'Run a fresh scan to prepare payout data.');
+        const ids = new Set();
+        const validatedRows = snapshot.rows.map(row=>{
+            if (!Number.isSafeInteger(row.id) || row.id <= 0 || ids.has(row.id) || !Number.isSafeInteger(row.hits) || row.hits < 0 || !Number.isSafeInteger(row.wars) || row.wars < 0 || !Number.isSafeInteger(row.highest) || row.highest < 0 || row.highest > row.hits || row.wars > row.hits || (row.hits > 0 && (!row.wars || !row.highest)) || (!row.hits && (row.wars || row.highest))) throw new Error('Invalid saved payout data. Run a new scan.');
+            ids.add(row.id);
+            return {...row,pay:0n,remainder:0n};
+        });
+        // Eligibility is based on distinct wars with hits, not attendance or
+        // total hits. Keep the entire scan hit count for every eligible member.
+        const rows = validatedRows.filter(row=>row.wars >= minimumWars);
+        const excluded = validatedRows.filter(row=>row.wars < minimumWars);
+        const excludedHits = excluded.reduce((sum,row)=>sum+BigInt(row.hits),0n);
+        const totalHits = rows.reduce((sum,row)=>sum+BigInt(row.hits),0n);
+        if (!totalHits) throw new Error(minimumWars > 0 ? `No members with war hits meet the minimum requirement of ${minimumWars} wars. Lower Minimum Wars and calculate again.` : 'No qualifying ranked-war hits were recorded in this scan.');
+        let unallocated = amount;
+        for (const row of rows) {
+            const product = amount*BigInt(row.hits);
+            row.pay = product/totalHits;
+            row.remainder = product%totalHits;
+            unallocated -= row.pay;
+        }
+        // Largest remainder allocation gives exact whole-dollar totals. Ties
+        // go to the lower player ID; zero-hit rows cannot receive leftovers.
+        const remainderOrder = rows.filter(row=>row.hits>0).sort((a,b)=>a.remainder===b.remainder ? a.id-b.id : a.remainder>b.remainder ? -1 : 1);
+        for (let i=0; unallocated>0n; i++,unallocated--) remainderOrder[i].pay++;
+        rows.sort((a,b)=>b.hits-a.hits || a.id-b.id);
+        return {rows,totalHits,amount,minimumWars,excludedCount:excluded.length,excludedHits};
+    }
+
+    function payoutCalculatorMarkup(cached) {
+        const snapshot = cached.payoutSnapshot;
+        const error = !snapshot || snapshot.version !== 1 || snapshot.from !== cached.range.from || snapshot.to !== cached.range.to ? 'Run a fresh scan to prepare date-accurate payout data. Existing cached member stats are unchanged.' : snapshot.error;
+        return `<div class="bftd-fws-card">
+            <div style="font-weight:800;margin-bottom:6px">WAR PAYOUT CALCULATOR</div>
+            <div class="bftd-fws-note" style="margin-bottom:8px">Split a total Torn-dollar payout by each member's successful ranked-war hits within ${esc(dateTime(cached.range.from))} → ${esc(dateTime(cached.range.to))}. Minimum Wars counts distinct wars with at least one hit in this scan. Members below the minimum are excluded; eligible members receive credit for all their scan war hits, regardless of the member search.</div>
+            <div class="bftd-fws-row wrap" style="align-items:center">
+                <div style="display:flex;flex:1 1 260px;min-width:0;gap:8px;align-items:flex-end">
+                    <div style="flex:1 1 0;min-width:0">
+                        <label for="bftd-fws-payout-amount" style="display:block;margin-bottom:4px">PAYOUT AMOUNT ($)</label>
+                        <input id="bftd-fws-payout-amount" class="bftd-fws-input" type="text" inputmode="numeric" autocomplete="off" placeholder="100,000,000" value="${esc(state.payoutAmount)}" ${error?'disabled':''}>
+                    </div>
+                    <div style="flex:0 1 115px;min-width:0">
+                        <label for="bftd-fws-payout-minimum-wars" style="display:block;margin-bottom:4px">MINIMUM WARS</label>
+                        <input id="bftd-fws-payout-minimum-wars" class="bftd-fws-input" type="text" inputmode="numeric" autocomplete="off" placeholder="0" title="Minimum distinct wars with hits; 0 disables the requirement" value="${esc(state.payoutMinimumWars)}" ${error?'disabled':''}>
+                    </div>
+                </div>
+                <button id="bftd-fws-payout-calculate" class="bftd-fws-btn" ${error?'disabled':''}>CALCULATE</button>
+            </div>
+            ${error?`<div class="bftd-fws-note" style="margin-top:8px">${esc(error)}</div>`:''}
+            <div id="bftd-fws-payout-error" class="bftd-fws-error" style="margin-top:7px" hidden></div>
+        </div>`;
+    }
+
+    function bindPayoutCalculator(body, cached) {
+        const input = body.querySelector('#bftd-fws-payout-amount');
+        const minimumInput = body.querySelector('#bftd-fws-payout-minimum-wars');
+        const button = body.querySelector('#bftd-fws-payout-calculate');
+        const error = body.querySelector('#bftd-fws-payout-error');
+        input?.addEventListener('input',()=>{state.payoutAmount=input.value; if(error) error.hidden=true;});
+        minimumInput?.addEventListener('input',()=>{state.payoutMinimumWars=minimumInput.value; if(error) error.hidden=true;});
+        for (const field of [input,minimumInput]) field?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();button?.click();}});
+        button?.addEventListener('click',()=>{
+            try {
+                const range = getPresetRange();
+                if (state.scanRunning || !cacheEntryMatchesRange(cached,range)) throw new Error('The scan dates have changed. Load or run the selected scan first.');
+                const latest = getCached(range);
+                if (!latest || latest.generatedAt !== cached.generatedAt) throw new Error('The saved scan has changed. Reopen the scan results before calculating.');
+                const snapshot = cached.payoutSnapshot;
+                if (!snapshot || snapshot.from !== cached.range.from || snapshot.to !== cached.range.to) throw new Error('Run a new scan to prepare payout data.');
+                const amount = parsePayoutAmount(input.value);
+                const minimumWars = parsePayoutMinimumWars(minimumInput.value);
+                const result = calculatePayoutRows(snapshot,amount,minimumWars);
+                if(error) error.hidden=true;
+                openPayoutResults(cached,result);
+            } catch(err) {
+                document.getElementById('bftd-fws-payout')?.remove();
+                if(error){error.textContent=err.message || String(err);error.hidden=false;}
+            }
+        });
+    }
+
+    function openPayoutResults(cached,result) {
+        document.getElementById('bftd-fws-payout')?.remove();
+        const payoutFaction = {...state.faction};
+        const panel = panelShell('bftd-fws-payout','War Payout Results',`${state.faction?.name || 'Faction'} • ${result.rows.length} members`);
+        const body = panel.querySelector('.bftd-fws-body');
+        const money = value=>`$${value.toLocaleString('en-US')}`;
+        const stat = (label,value)=>`<div class="bftd-fws-stat"><div class="v">${esc(value)}</div><div class="k">${esc(label)}</div></div>`;
+        const paid = result.rows.filter(row=>row.hits>0).length;
+        const distributed = result.rows.reduce((sum,row)=>sum+row.pay,0n);
+        const hitRateCents = result.amount*100n/result.totalHits;
+        const rate = `$${(hitRateCents/100n).toLocaleString('en-US')}.${String(hitRateCents%100n).padStart(2,'0')}`;
+        body.innerHTML = `<div class="bftd-fws-card">
+            <div style="font-weight:800;margin-bottom:6px">PAYOUT SUMMARY</div>
+            <div class="bftd-fws-note" style="margin-bottom:8px">${esc(dateTime(cached.range.from))} → ${esc(dateTime(cached.range.to))}</div>
+            <div class="bftd-fws-grid">
+                ${stat('TOTAL PAYOUT',money(result.amount))}${stat('ELIGIBLE WAR HITS',result.totalHits.toLocaleString('en-US'))}${stat('APPROX. PAY PER HIT',rate)}${stat('MEMBERS WITH HITS',fmt(paid))}${stat('TOTAL DISTRIBUTED',money(distributed))}${stat('UNALLOCATED',money(result.amount-distributed))}${stat('MINIMUM WARS',fmt(result.minimumWars))}${stat('MEMBERS EXCLUDED',fmt(result.excludedCount))}${stat('EXCLUDED WAR HITS',result.excludedHits.toLocaleString('en-US'))}
+            </div>
+            <div class="bftd-fws-note" style="margin-top:8px">${fmt(cached.payoutSnapshot.fullWars)} full war report(s) • ${fmt(cached.payoutSnapshot.partialWars)} war(s) using date-filtered attack logs. Wars counted below are wars with at least one qualifying hit. Only members meeting the minimum are shown and their full scan hit totals are used. Former members are subject to the same requirement. ${result.minimumWars===0?'Minimum 0 preserves zero-hit members at $0. ':'Excluded members and their hits receive no allocation. '} Whole-dollar rounding distributes the exact entered amount. No payments are sent.</div>
+        </div>
+        <div class="bftd-fws-card"><button id="bftd-fws-open-payment-wizard" class="bftd-fws-btn" type="button">OPEN PAYMENT WIZARD</button><div class="bftd-fws-note" style="margin-top:6px">Opens Torn faction controls in this tab. Only positive payouts are copied; payments remain manual.</div><div id="bftd-fws-payment-launch-error" class="bftd-fws-error" hidden></div></div>
+        ${result.rows.map(row=>`<div class="bftd-fws-card">
+            <div class="bftd-fws-row wrap" style="margin-bottom:8px"><div class="bftd-fws-grow"><div class="bftd-fws-member-name">${esc(row.name)} [${esc(row.id)}]</div>${row.current?'':'<div class="bftd-fws-note">Not on scanned current roster</div>'}</div></div>
+            <div class="bftd-fws-grid">${stat('WAR HITS',fmt(row.hits))}${stat('WARS WITH HITS',fmt(row.wars))}${stat('HIGHEST HITS IN 1 WAR',fmt(row.highest))}${stat('MEMBER PAYOUT',money(row.pay))}</div>
+        </div>`).join('')}`;
+        body.querySelector('#bftd-fws-open-payment-wizard')?.addEventListener('click',()=>{
+            const error=body.querySelector('#bftd-fws-payment-launch-error');
+            try { error.hidden=true; launchPaymentWizard(cached,result,payoutFaction); }
+            catch(err) { error.textContent=err.message || String(err);error.hidden=false; }
+        });
+    }
+
+    // A tab-local, manual copy wizard. No Torn payment action is automated.
+    const PAYMENT_WIZARD_KEY = 'bftd_fh_payment_wizard_v1';
+    const PAYMENT_CONTROL_URL = 'https://www.torn.com/factions.php?step=your#/tab=controls';
+    function isPaymentControlPage(url = window.location.href) {
+        const u = new URL(url);
+        return u.origin === 'https://www.torn.com' && u.pathname === '/factions.php' && u.searchParams.get('step') === 'your' && /^#\/?tab=controls(?:[&/]|$)/.test(u.hash);
+    }
+    function makePaymentWizard(cached,result,faction) {
+        const rows = result.rows.filter(row=>row.pay>0n).map(row=>({id:row.id,name:String(row.name || `Player ${row.id}`),pay:String(row.pay),hits:row.hits,wars:row.wars,current:!!row.current}));
+        const data = {version:1,createdAt:Date.now(),factionId:Number(faction?.id),factionName:String(faction?.name || 'Faction'),from:cached.range.from,to:cached.range.to,amount:String(result.amount),minimumWars:result.minimumWars,rows,accepted:false,index:-1,copied:{}};
+        validatePaymentWizard(data);
+        return data;
+    }
+    function validatePaymentWizard(data) {
+        if (!data || data.version!==1 || !Number.isSafeInteger(data.factionId) || data.factionId<=0 || !Number.isSafeInteger(data.createdAt) || !Number.isSafeInteger(data.from) || !Number.isSafeInteger(data.to) || data.to<data.from || !Number.isSafeInteger(data.minimumWars) || data.minimumWars<0 || !Array.isArray(data.rows) || !data.rows.length || !Number.isInteger(data.index) || data.index< -1 || data.index>data.rows.length || typeof data.accepted!=='boolean' || (!data.accepted && data.index!==-1) || !data.copied || typeof data.copied!=='object' || Array.isArray(data.copied) || !/^\d+$/.test(data.amount)) throw new Error('Invalid payment wizard data. Recalculate the payout.');
+        const ids = new Set();
+        let total=0n;
+        for (const row of data.rows) {
+            if (!Number.isSafeInteger(row.id) || row.id<=0 || ids.has(row.id) || typeof row.name!=='string' || !/^\d+$/.test(row.pay) || BigInt(row.pay)<=0n || !Number.isSafeInteger(row.hits) || row.hits<=0 || !Number.isSafeInteger(row.wars) || row.wars<Math.max(1,data.minimumWars)) throw new Error('Invalid payment recipient. Recalculate the payout.');
+            ids.add(row.id); total+=BigInt(row.pay);
+        }
+        if (total!==BigInt(data.amount)) throw new Error('Payment list total does not match the payout pool.');
+        return data;
+    }
+    function savePaymentWizard(data) {
+        validatePaymentWizard(data);
+        sessionStorage.setItem(PAYMENT_WIZARD_KEY,JSON.stringify(data));
+    }
+    function readPaymentWizard() {
+        const raw=sessionStorage.getItem(PAYMENT_WIZARD_KEY);
+        return raw ? validatePaymentWizard(JSON.parse(raw)) : null;
+    }
+    function launchPaymentWizard(cached,result,faction) {
+        const data=makePaymentWizard(cached,result,faction);
+        if (sessionStorage.getItem(PAYMENT_WIZARD_KEY) && !window.confirm('Replace the existing payment wizard? Check any payments already made before starting a new list.')) return;
+        savePaymentWizard(data);
+        if (isPaymentControlPage()) {
+            document.getElementById('bftd-fws-payment-wizard')?.remove();
+            openPendingPaymentWizard();
+        } else window.location.assign(PAYMENT_CONTROL_URL);
+    }
+    async function copyPaymentText(value) {
+        if (navigator.clipboard?.writeText) {
+            try { await navigator.clipboard.writeText(value); return; } catch { /* older browsers / PDA */ }
+        }
+        const field=document.createElement('textarea');
+        field.value=value; field.readOnly=true; field.setAttribute('inputmode','none');
+        Object.assign(field.style,{position:'fixed',left:'0',top:'0',opacity:'0',fontSize:'16px',pointerEvents:'none'});
+        document.body.appendChild(field);
+        try {
+            field.select(); field.setSelectionRange(0,value.length);
+            if (!document.execCommand('copy')) throw new Error('Clipboard unavailable. Select and copy the displayed value manually.');
+        } finally { field.remove(); }
+    }
+    function openPendingPaymentWizard() {
+        if (!isPaymentControlPage() || document.getElementById('bftd-fws-payment-wizard')) return;
+        let data;
+        try { data=readPaymentWizard(); } catch (err) { console.warn('Faction Helper payment wizard:',err); return; }
+        if (!data) return;
+        // Only the wizard is visible; leave Torn's own controls unobstructed.
+        document.querySelectorAll('.bftd-fws-panel').forEach(panel=>{savePanelGeometry(panel);panel.remove();});
+        const panel=panelShell('bftd-fws-payment-wizard','Payment Copy Wizard',`${data.factionName} [${data.factionId}]`);
+        const body=panel.querySelector('.bftd-fws-body');
+        const money=v=>`$${BigInt(v).toLocaleString('en-US')}`;
+        const close=()=>{
+            if (data.index<data.rows.length && !window.confirm('Close and discard this payment list? Any payments you already made are not undone.')) return;
+            try { sessionStorage.removeItem(PAYMENT_WIZARD_KEY); } catch (err) { window.alert('Unable to clear payment wizard: '+err.message); return; }
+            savePanelGeometry(panel);panel.remove();
+        };
+        // Override the generic panel close so completed/discarded lists never reopen.
+        const oldClose=panel.querySelector('.bftd-fws-close');
+        const newClose=oldClose.cloneNode(true);oldClose.replaceWith(newClose);newClose.addEventListener('click',close);
+        function transition(update) {
+            const next={...data,...update};
+            try { savePaymentWizard(next);data=next;render(); }
+            catch(err) { const status=body.querySelector('[data-wizard-status]');if(status) status.textContent=err.message; }
+        }
+        function render() {
+            const info=`<div class="bftd-fws-note">${esc(data.factionName)} [${data.factionId}] • ${esc(dateTime(data.from))} → ${esc(dateTime(data.to))}<br>${data.rows.length} recipients • ${money(data.amount)} • Minimum wars: ${data.minimumWars}</div>`;
+            const button=(action,label,extra='')=>`<button type="button" class="bftd-fws-btn ${extra}" data-wizard-action="${action}">${label}</button>`;
+            const status='<div class="bftd-fws-note" data-wizard-status role="status" style="margin-top:8px"></div>';
+            if(data.index===-1) {
+                body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card ${data.accepted?'':'fh-wizard-warning'}"><div style="font-weight:800;color:var(--bftd-text);margin-bottom:8px">PAYMENT WARNING</div><div class="bftd-fws-note">Verify the faction, recipient ID and amount in Torn before each payment. This wizard only copies values. You must manually submit and confirm every payment in Torn. The wizard cannot detect whether money was sent. Do not pay the same recipient twice. Former members may not be payable through faction controls; check them separately. Only positive payouts are included.</div></div><div class="bftd-fws-row wrap">${data.accepted?'<button class="bftd-fws-btn secondary" disabled>WARNING ACCEPTED</button>':button('accept','ACCEPT WARNING','fh-wizard-attention')}${data.accepted?button('start','START PAYMENTS','fh-wizard-attention'):'<button class="bftd-fws-btn" disabled>START PAYMENTS</button>'}</div>${status}`;
+            } else if(data.index===data.rows.length) {
+                body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card"><div style="font-weight:800;margin-bottom:8px">PAYMENT LIST COMPLETE</div><div class="bftd-fws-note">You reached the end of the list. This does not verify that any payments were sent. Check Torn's payment records before closing.</div></div><div class="bftd-fws-row wrap">${button('back','BACK','secondary')}${button('close','CLOSE')}</div>${status}`;
+            } else {
+                const row=data.rows[data.index];
+                const nameText=`${row.name} [${row.id}]`;
+                const copied=data.copied[row.id] || {};
+                body.innerHTML=`<div class="bftd-fws-card">${info}<div style="font-weight:800;margin-top:8px">PAYMENT ${data.index+1} / ${data.rows.length}</div><progress style="width:100%" max="${data.rows.length}" value="${data.index+1}"></progress></div><div class="bftd-fws-card"><div class="bftd-fws-member-name">${esc(nameText)}</div>${row.current?'':'<div class="fh-wizard-warning bftd-fws-note" style="padding:8px;margin-top:6px">Not on the scanned current roster. Verify whether this recipient can be paid in faction controls; arrange any alternative manually.</div>'}<div class="bftd-fws-grid" style="margin:8px 0"><div class="bftd-fws-stat"><div class="v">${fmt(row.hits)}</div><div class="k">WAR HITS</div></div><div class="bftd-fws-stat"><div class="v">${fmt(row.wars)}</div><div class="k">WARS WITH HITS</div></div></div><div class="bftd-fws-stat"><div class="v" style="overflow-wrap:anywhere">${money(row.pay)}</div><div class="k">MEMBER PAYOUT</div></div><div style="margin-top:10px"><label>MEMBER NAME + ID<input class="bftd-fws-input" data-wizard-copy-field="member" readonly inputmode="none" value="${esc(nameText)}"></label>${button('member',copied.member?'MEMBER + ID COPIED — COPY AGAIN':'COPY MEMBER + ID')}</div><div style="margin-top:10px"><label>PAYMENT AMOUNT<input class="bftd-fws-input" data-wizard-copy-field="amount" readonly inputmode="none" value="${esc(row.pay)}"></label>${button('amount',copied.amount?'AMOUNT COPIED — COPY AGAIN':'COPY AMOUNT')}</div><div class="bftd-fws-note" style="margin-top:8px">Paste into Torn, verify the details and manually confirm before continuing. Copying is not payment confirmation.</div></div><div class="bftd-fws-row wrap">${button('back','BACK','secondary')}${button('next',data.index===data.rows.length-1?'FINISH PAYMENTS':'NEXT PAYMENT')}</div>${status}`;
+            }
+            body.querySelectorAll('[data-wizard-copy-field]').forEach(field=>field.addEventListener('click',()=>field.select()));
+            body.querySelectorAll('[data-wizard-action]').forEach(btn=>btn.addEventListener('click',async()=>{
+                const action=btn.dataset.wizardAction;
+                if (action==='accept' && data.index===-1) return transition({accepted:true});
+                if (action==='start' && data.accepted && data.index===-1) return transition({index:0});
+                if (action==='back' && data.index>=0) return transition({index:data.index-1});
+                if (action==='next' && data.index>=0 && data.index<data.rows.length) return transition({index:data.index+1});
+                if (action==='close') return close();
+                if (!['member','amount'].includes(action) || data.index<0 || data.index>=data.rows.length) return;
+                const index=data.index,row=data.rows[index];
+                const field=body.querySelector(`[data-wizard-copy-field="${action}"]`);
+                const value=action==='member'?`${row.name} [${row.id}]`:row.pay;
+                try {
+                    await copyPaymentText(value);
+                    if(!panel.isConnected || data.index!==index) return;
+                    transition({copied:{...data.copied,[row.id]:{...data.copied[row.id],[action]:true}}});
+                    const status=body.querySelector('[data-wizard-status]');if(status)status.textContent='Copied to clipboard. Paste into Torn and confirm manually.';
+                } catch(err) {
+                    if(!panel.isConnected || data.index!==index) return;
+                    field?.select();const status=body.querySelector('[data-wizard-status]');if(status)status.textContent=err.message || 'Copy failed; select and copy the displayed value.';
+                }
+            }));
+        }
+        render();
+    }
+    function syncPaymentWizardPage() {
+        if(isPaymentControlPage()) openPendingPaymentWizard();
+        else document.getElementById('bftd-fws-payment-wizard')?.remove();
     }
 
     function openStats(member) {
@@ -3676,6 +4093,7 @@
             chainSummary: cached.chainSummary || null,
             detailedWarDataIncluded: cached.detailedWarDataIncluded !== false,
             historyCacheStats: cached.historyCacheStats || null,
+            membershipHistory: cached.membershipHistory || null,
             memberSnapshot: Array.isArray(cached.membersSnapshot) && cached.membersSnapshot.length > 0
         });
     }
@@ -3751,7 +4169,7 @@
         saveCacheStore(store);
     }
 
-    function putCached(range, aggregates, ocAggregates, armoryXanaxAggregates, warSummary, chainSummary, pageCount, fetchedCount, ocPageCount, ocCount, armoryPageCount, armoryNewsCount, scanDurationMs = 0, chainsIncluded = false, detailedWarDataIncluded = true, historyCacheStats = null) {
+    function putCached(range, aggregates, ocAggregates, armoryXanaxAggregates, warSummary, chainSummary, pageCount, fetchedCount, ocPageCount, ocCount, armoryPageCount, armoryNewsCount, scanDurationMs = 0, chainsIncluded = false, detailedWarDataIncluded = true, historyCacheStats = null, membershipHistory = null, payoutSnapshot = null) {
         savePeriodCacheEntry(range, {
             generatedAt: Date.now(),
             range,
@@ -3771,6 +4189,8 @@
             armoryNewsCount,
             scanDurationMs: Math.max(0, num(scanDurationMs)),
             historyCacheStats: historyCacheStats && typeof historyCacheStats === 'object' ? historyCacheStats : null,
+            membershipHistory,
+            payoutSnapshot,
             membersSnapshot: cloneMembersSnapshot(state.members)
         });
     }
@@ -4126,6 +4546,9 @@
         let historyPages = 0;
         let reportApiCalls = 0;
         let reportCacheHits = 0;
+        const payoutHistoryRows = [];
+        let payoutHistoryExhausted = false;
+        let payoutHistoryValid = true;
 
         // Ranked-war rows are part of the master cache too. Only walk Torn's
         // ranked-war history when some part of this exact date range is missing.
@@ -4142,12 +4565,17 @@
                 const payload = await gmJson(apiUrl('/faction/rankedwars', { limit: 100, offset }));
                 historyPages += 1;
                 const rows = extractRankedWars(payload);
+                if (!payload?.rankedwars || typeof payload.rankedwars !== 'object') payoutHistoryValid = false;
                 if (!rows.length) {
                     historyComplete = true;
+                    payoutHistoryExhausted = true;
                     break;
                 }
 
                 const normalized = rows.map(normalizeWar).filter(w => w.id && w.start);
+                if (normalized.length !== rows.length) payoutHistoryValid = false;
+                payoutHistoryRows.push(...normalized);
+                if (rows.length < 100) payoutHistoryExhausted = true;
                 if (normalized.length) {
                     await historyPutRecords('wars', normalized, row => row.id, row => row.start);
                 }
@@ -4194,6 +4622,7 @@
         const selected = [...byId.values()].sort((a, b) => a.start - b.start);
 
         const reportStats = {};
+        const payoutReportIds = [];
         let done = 0;
         const completed = selected.filter(w => w.end > 0);
 
@@ -4218,11 +4647,13 @@
                 }
                 const own = reportOwnFaction(report);
                 const members = Array.isArray(own?.members) ? own.members : Object.values(own?.members || {});
+                if (own?.members && typeof own.members === 'object' && members.every(m=>Number.isSafeInteger(Number(m?.id)) && Number(m.id)>0 && m.attacks !== null && m.attacks !== undefined && Number.isSafeInteger(Number(m.attacks)) && Number(m.attacks)>=0)) payoutReportIds.push(String(war.id));
                 for (const member of members) {
                     const uid = num(member?.id, 0);
                     if (!uid) continue;
                     if (!reportStats[uid]) reportStats[uid] = freshReportStat();
                     const rs = reportStats[uid];
+                    if (member?.name) rs.payoutName = String(member.name);
                     const attacks = num(member?.attacks, 0);
                     const score = num(member?.score, 0);
                     rs.reportAttacks += attacks;
@@ -4235,7 +4666,54 @@
             onProgress?.(done, completed.length, reportApiCalls, reportCacheHits);
         }
 
-        return { wars: selected, reportStats, historyPages, reportApiCalls, reportCacheHits };
+        // Payout-only boundary lookup. The original scan's war list and counts
+        // stay unchanged. A war starting before the range may still earn hits.
+        let payoutWars = selected;
+        let payoutError = '';
+        try {
+            if (!payoutHistoryValid) throw new Error('Incomplete ranked-war history received.');
+            const coverage = mergeCoverageIntervals([...await historyGetCoverage('wars'), ...(state.transientHistory?.coverage?.wars || [])]);
+            if (!coverage.some(([a,b]) => a <= range.from && b >= range.to)) throw new Error('Ranked-war history coverage is not verified.');
+            if (payoutHistoryRows.some(w => w.start >= range.from && w.start <= range.to && !byId.has(String(w.id)))) throw new Error('Ranked-war history could not be read back from the cache.');
+            const previous = await payoutPreviousWar(range, payoutHistoryRows, payoutHistoryExhausted);
+            if (previous && (!previous.end || previous.end >= range.from)) payoutWars = [previous, ...selected];
+        } catch (err) {
+            if (state.abortScan) throw err;
+            payoutError = `Could not verify the ranked war at the scan start: ${err.message || err}`;
+        }
+        return { wars: selected, reportStats, historyPages, reportApiCalls, reportCacheHits, payoutWars, payoutReportIds, payoutError };
+    }
+
+    async function payoutPreviousWar(range, fetched, exhausted) {
+        const prior = rows => rows.filter(w => w?.id && w.start < range.from)
+            .sort((a,b) => b.start - a.start)[0] || null;
+        // Ranked wars for a faction do not overlap. The nearest earlier war
+        // is sufficient; a complete page walk also proves there was none.
+        const fresh = prior(fetched);
+        if (fresh || exhausted) return fresh;
+        const cached = prior(await historyGetRecords('wars', 1, range.from - 1));
+        const coverage = mergeCoverageIntervals([
+            ...await historyGetCoverage('wars'),
+            ...(state.transientHistory?.coverage?.wars || [])
+        ]);
+        if (cached?.end > 0 && (cached.start === range.from - 1 ||
+            coverage.some(([a,b]) => a <= cached.start + 1 && b >= range.from - 1))) return cached;
+        // Older caches only prove starts inside the requested interval, and
+        // prune wars before the rolling cutoff. Verify the predecessor when
+        // that information is unavailable rather than assuming zero hits.
+        let offset = 0;
+        for (let page = 0; page < 500; page++) {
+            if (state.abortScan) throw new Error('Scan cancelled.');
+            const payload = await gmJson(apiUrl('/faction/rankedwars', {limit:100, offset}));
+            if (!payload?.rankedwars || typeof payload.rankedwars !== 'object') throw new Error('Torn did not return ranked-war history.');
+            const rows = extractRankedWars(payload);
+            const normalized = rows.map(normalizeWar).filter(w => w.id && w.start);
+            if (normalized.length !== rows.length) throw new Error('Incomplete ranked-war metadata.');
+            const previous = prior(normalized);
+            if (previous || rows.length < 100) return previous;
+            offset += rows.length;
+        }
+        throw new Error('Ranked-war boundary lookup exceeded the safety limit.');
     }
 
     function freshWarBreakdown(war) {
@@ -4320,6 +4798,7 @@
                 const rw = rs.wars?.[String(war.id)];
                 if (!rw) continue;
                 const row = ensureWarBreakdown(s, war);
+                row.reportMember = true; // Explicit presence in this faction's ranked-war report.
                 row.reportAttacks = num(rw.reportAttacks, 0);
                 row.score = num(rw.score, 0);
             }
@@ -4593,6 +5072,7 @@
             chain: num(attack?.chain ?? attack?.chain_count ?? attack?.chain_position, 0),
             attacker: {
                 id: attackerId(attack),
+                name: String(attack?.attacker?.name || ''),
                 faction: { id: attackerFactionId(attack) }
             },
             defender: {
@@ -4637,6 +5117,7 @@
         applyReportStats(aggregates, wars, reportStats);
         let pageCount = 0;
         const fetchedRows = [];
+        let payoutAttackHistoryComplete = true;
         const missingRanges = plannedMissingRanges === null
             ? await historyMissingRanges('attacks', range.from, range.to)
             : cloneMissingRanges(plannedMissingRanges);
@@ -4717,6 +5198,7 @@
                 if (pageCount > 6000) throw new Error('Attack pagination exceeded the safety limit (6,000 pages).');
             }
             if (gapComplete) await historyMarkCoverage('attacks', gapFrom, gapTo);
+            else payoutAttackHistoryComplete = false;
         }
 
         // The finished period is always rebuilt from the Master Data Cache after
@@ -4757,7 +5239,8 @@
             apiFetchedCount: fetchedRows.length,
             cacheReuseCount,
             missingRangeCount: missingRanges.length,
-            attacks: allAttacks
+            attacks: allAttacks,
+            payoutAttackHistoryComplete: payoutAttackHistoryComplete && fetchedRows.every(row => allById.has(String(row.id))) && mergeCoverageIntervals([...await historyGetCoverage('attacks'), ...(state.transientHistory?.coverage?.attacks || [])]).some(([a,b]) => a <= range.from && b >= range.to)
         };
     }
 
@@ -4931,6 +5414,86 @@
             .replace(/&amp;/gi, '&')
             .replace(/\s+/g, ' ')
             .trim();
+    }
+
+    function parseMembershipNews(entry, members = state.members) {
+        const raw = String(entry?.text ?? entry?.news ?? '');
+        // Bind the transition to the subject, not the officer who accepted/kicked them.
+        const marked = raw.replace(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (whole,href) => {
+            const match = href.match(/(?:XID|userID|user_id)=(\d+)/i);
+            return match ? ` @${match[1]}@ ` : whole;
+        });
+        let plain = stripHtml(marked);
+        // Stripped-tag responses may omit the ID. Match full names, never substrings.
+        for (const m of [...members].sort((a,b) => String(b.name || '').length - String(a.name || '').length)) {
+            if (!m?.name || !m?.id) continue;
+            const escaped = String(m.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            plain = plain.replace(new RegExp(`(^|[^\\w@])${escaped}(?=$|[^\\w@])`, 'gi'), (_,prefix) => `${prefix}@${m.id}@`);
+        }
+        const patterns = [
+            ['leave', /@(\d+)@\s+(?:(?:has|had)\s+)?(?:left|quit|resigned from)\s+(?:(?:the|your|this)\s+)?faction\b/i],
+            ['leave', /@(\d+)@\s+(?:(?:has|had)\s+been\s+|was\s+|is\s+)?(?:kicked|removed|expelled|dismissed)\s+(?:(?:out of|from)\s+)?(?:(?:the|your|this)\s+)?faction\b/i],
+            ['leave', /\b(?:kicked|removed|expelled|dismissed)\s+@(\d+)@\s+(?:(?:out of|from)\s+)?(?:(?:the|your|this)\s+)?faction\b/i],
+            ['join', /@(\d+)@\s+(?:(?:has|had)\s+)?(?:joined|rejoined)\s+(?:(?:the|your|this)\s+)?faction\b/i],
+            ['join', /@(\d+)@\s+(?:(?:has|had)\s+been\s+|was\s+|is\s+)?(?:accepted|admitted|recruited)\s+(?:in(?:to)?|to)\s+(?:(?:the|your|this)\s+)?faction\b/i],
+            ['join', /\b(?:accepted|admitted|recruited)\s+@(\d+)@\s+(?:in(?:to)?|to)\s+(?:(?:the|your|this)\s+)?faction\b/i],
+            ['join', /@(\d+)@\s*(?:'s|’s)\s+application\s+(?:to\s+join\s+(?:(?:the|your|this)\s+)?faction\s+)?(?:has been|was)\s+accepted\b/i],
+            ['join', /\baccepted\s+@(\d+)@\s*(?:'s|’s)\s+application\s+to\s+join\s+(?:(?:the|your|this)\s+)?faction\b/i]
+        ];
+        for (const [action, pattern] of patterns) {
+            const match = plain.match(pattern);
+            if (match) return {memberId:Number(match[1]), action, timestamp:num(entry.timestamp), id:entry.id};
+        }
+        return null;
+    }
+
+    async function scanFactionMembership(range, onProgress) {
+        const missing = await historyMissingRanges('membership', range.from, range.to);
+        const fetched = new Map();
+        let pages = 0;
+        for (const [from,to] of missing) {
+            const visited = new Set();
+            let url = apiUrl('/faction/news', {cat:'membership', striptags:'false', limit:100, sort:'DESC', from, to});
+            while (url) {
+                if (state.abortScan) throw new Error('Scan cancelled.');
+                if (visited.has(url) || ++pages > 6000) throw new Error('Membership news pagination did not complete safely.');
+                visited.add(url);
+                const payload = await gmJson(url);
+                if (!payload?.news || typeof payload.news !== 'object') throw new Error('Torn did not return membership news.');
+                const news = extractFactionNews(payload);
+                const rows = news.map(e => ({id:String(e.id ?? `${e.timestamp}:${e.text ?? e.news}`), timestamp:num(e.timestamp ?? e.time), text:String(e.text ?? e.news ?? '')}));
+                if (rows.some(r => !r.timestamp)) throw new Error('Membership news contains an invalid timestamp.');
+                const valid = rows.filter(r => r.timestamp >= from && r.timestamp <= to);
+                valid.forEach(r => fetched.set(r.id,r));
+                await historyPutRecords('membership', valid, r=>r.id, r=>r.timestamp);
+                const oldest = rows.length ? Math.min(...rows.map(r=>r.timestamp)) : 0;
+                if (oldest && oldest < to) await historyMarkCoverage('membership',Math.max(from,oldest+1),to);
+                onProgress?.(pages,fetched.size);
+                const next = repairArmoryNewsNextUrl(payload?._metadata?.links?.next);
+                if (next && news.length) {
+                    const n = new URL(next);
+                    n.searchParams.set('cat','membership');
+                    url = n.toString();
+                } else if (news.length >= 100 && oldest >= from) {
+                    // Without a server cursor we cannot safely skip a second
+                    // that might contain more than one membership event.
+                    const fallback = apiUrl('/faction/news',{cat:'membership',striptags:'false',limit:100,sort:'DESC',from,to:oldest});
+                    if (visited.has(fallback)) throw new Error('Membership news pagination stopped at a shared timestamp.');
+                    url = fallback;
+                } else url = null;
+            }
+            await historyMarkCoverage('membership',from,to);
+        }
+        const combined = new Map((await historyGetRecords('membership',range.from,range.to)).map(r=>[String(r.id),r]));
+        fetched.forEach((r,id)=>combined.set(id,r));
+        const events = [];
+        let unparsed = 0;
+        for (const row of combined.values()) {
+            const event = parseMembershipNews(row);
+            if (event) events.push(event);
+            else if (/\b(?:left|quit|joined|rejoined|kicked|removed|expelled|accepted|admitted|recruited)\b/i.test(stripHtml(row.text)) && /\bfaction\b/i.test(stripHtml(row.text))) unparsed++;
+        }
+        return {from:range.from,to:range.to,events,unparsed,pages,recordCount:combined.size};
     }
 
     function armoryNewsMemberId(text) {
@@ -5270,16 +5833,22 @@ ${clone.outerHTML}
         const outsideHitsTotal = num(s.outsideHitsDuringWars) + num(s.outsideHitsOutsideWars);
         const outsideAssistsTotal = num(s.outsideAssistsDuringWars) + num(s.outsideAssistsOutsideWars);
         const outsideRetalsTotal = num(s.outsideRetalsDuringWars) + num(s.outsideRetalsOutsideWars);
-        const tenure = memberFactionTenure(member, range, meta.memberSnapshot ? meta.generatedAt : Date.now());
+        const tenure = memberFactionTenure(member, range, meta.memberSnapshot ? meta.generatedAt : Date.now(), meta.membershipHistory);
         const tenureDays = tenure.days === null ? '—' : fmt(tenure.days);
         const joinedDuringText = tenure.joinedDuringPeriod === null ? 'UNKNOWN' : (tenure.joinedDuringPeriod ? 'YES' : 'NO');
         const joinedDateText = tenure.joinedTs ? dateTime(tenure.joinedTs) : 'Unknown';
         const warsInFaction = memberWarsInFaction(
             tenure,
             meta.warSummary?.wars || [],
-            Math.floor(num(meta.generatedAt, Date.now()) / 1000)
+            Math.floor(num(meta.generatedAt, Date.now()) / 1000), range, s.warBreakdown
         );
-        const warsInFactionDisplay = warsInFaction === null ? '—' : fmt(warsInFaction);
+        const warsInFactionDisplay = warsInFaction === null ? '—' : fmt(warsInFaction.length);
+        const memberWarBreakdown = {...(s.warBreakdown || {})};
+        for (const war of warsInFaction || []) {
+            if (!memberWarBreakdown[String(war.id)]) memberWarBreakdown[String(war.id)] = freshWarBreakdown(war);
+        }
+        const membershipRows = tenure.intervals.map(i=>`<tr><td>${esc(i.inferred ? 'Before / at '+dateTime(i.start)+' (original join unknown)' : dateTime(i.start)+(i.estimated ? ' (estimated)' : ''))}</td><td>${esc(i.ongoing ? 'Current membership' : dateTime(i.end))}</td><td>${fmt(Math.floor(Math.max(0,i.end-i.start)/86400))}</td></tr>`).join('');
+        const absenceRows = tenure.absences.map(a=>`<tr><td>${esc(dateTime(a.leftTs))}</td><td>${esc(a.rejoinedTs ? dateTime(a.rejoinedTs)+(a.estimated ? ' (estimated)' : '') : 'Unknown')}</td><td>${a.rejoinedTs ? fmt(Math.floor((a.rejoinedTs-a.leftTs)/86400)) : '—'}</td></tr>`).join('');
         const detailedWarDataIncluded = meta.detailedWarDataIncluded !== false;
         const chainSummaryAvailable = Boolean(meta.chainSummary && typeof meta.chainSummary === 'object');
         const memberChains = chainSummaryAvailable
@@ -5312,7 +5881,7 @@ ${clone.outerHTML}
                 </tr>`;
             }).join('') || `<tr><td colspan="15">${chainSummaryAvailable ? 'No completed-chain participation was found for this member in the selected period.' : 'Chain participation was not included in this saved scan. Enable Include Chains and rescan this period to add chain-report data.'}</td></tr>`;
 
-        const warRows = Object.values(s.warBreakdown || {})
+        const warRows = Object.values(memberWarBreakdown)
             .sort((a, b) => num(a.start) - num(b.start))
             .map(w => detailedWarDataIncluded ? `
                 <tr>
@@ -5341,12 +5910,20 @@ ${clone.outerHTML}
             <div class="bftd-fws-card">
                 <div style="font-weight:800;margin-bottom:8px">FACTION TENURE</div>
                 <div class="bftd-fws-grid">
-                    <div class="bftd-fws-stat"><div class="v">${esc(tenureDays)}</div><div class="k">DAYS IN FACTION</div></div>
+                    <div class="bftd-fws-stat"><div class="v">${esc(tenureDays)}${tenure.uncertain && tenure.days !== null ? '*' : ''}</div><div class="k">DAYS IN FACTION (RECORDED)</div></div>
+                    <div class="bftd-fws-stat"><div class="v">${tenure.currentDays === null ? '—' : fmt(tenure.currentDays)}</div><div class="k">CURRENT STINT DAYS</div></div>
+                    <div class="bftd-fws-stat"><div class="v">${tenure.periodDays === null ? '—' : fmt(tenure.periodDays)}</div><div class="k">DAYS IN SELECTED PERIOD</div></div>
                     <div class="bftd-fws-stat"><div class="v">${esc(joinedDuringText)}</div><div class="k">JOINED DURING USED PERIOD</div></div>
                 </div>
-                <div class="bftd-fws-note" style="margin-top:8px"><b>Faction join date:</b> ${esc(joinedDateText)}${tenure.estimated ? ' <span class="bftd-fws-note">(estimated from days in faction)</span>' : ''}</div>
+                <div class="bftd-fws-note" style="margin-top:8px"><b>Latest faction join date:</b> ${esc(joinedDateText)}${tenure.estimated ? ' <span class="bftd-fws-note">(estimated from days in faction)</span>' : ''}</div>
             </div>
 
+            <div class="bftd-fws-card">
+                <div style="font-weight:800;margin-bottom:8px">MEMBERSHIP HISTORY — LEFT &amp; REJOINED</div>
+                ${!tenure.historyAvailable ? '<div class="bftd-fws-warning">This is an older saved scan. Run a new scan to recover earlier membership and wars. Only current-stint dates and existing war activity are available here.</div>' : `<div class="bftd-fws-note">News requested from ${esc(dateTime(tenure.historyFrom))} to ${esc(dateTime(tenure.historyTo))}. Older or unavailable news may limit the total. ${tenure.uncertain ? 'Some transitions or original join dates are uncertain; inferred dates and totals are estimates.' : ''}</div>`}
+                <div style="overflow:auto;margin-top:8px"><table class="bftd-fws-table"><thead><tr><th>JOINED</th><th>LEFT / STATUS</th><th>DAYS IN FACTION</th></tr></thead><tbody>${membershipRows || '<tr><td colspan="3">No membership dates available.</td></tr>'}</tbody></table></div>
+                <div style="overflow:auto;margin-top:8px"><table class="bftd-fws-table"><thead><tr><th>LEFT FACTION</th><th>REJOINED FACTION</th><th>DAYS AWAY</th></tr></thead><tbody>${absenceRows || '<tr><td colspan="3">No departures and returns found in available history.</td></tr>'}</tbody></table></div>
+            </div>
             <div class="bftd-fws-card">
                 <div class="bftd-fws-row">
                     <div class="bftd-fws-grow">
@@ -5362,7 +5939,7 @@ ${clone.outerHTML}
                 <div style="font-weight:800;margin-bottom:8px">RANKED WAR</div>
                 <div class="bftd-fws-grid">
                     <div class="bftd-fws-stat"><div class="v">${fmt(meta.warSummary?.warCount || s.warsInPeriod)}</div><div class="k">FACTION WARS IN PERIOD</div></div>
-                    <div class="bftd-fws-stat"><div class="v">${esc(warsInFactionDisplay)}</div><div class="k">WARS MEMBER WAS IN FACTION</div></div>
+                    <div class="bftd-fws-stat"><div class="v">${esc(warsInFactionDisplay)}${tenure.uncertain && warsInFaction !== null ? '*' : ''}</div><div class="k">WARS MEMBER WAS IN FACTION</div></div>
                     <div class="bftd-fws-stat"><div class="v">${fmt(s.warsWithWarHits)}</div><div class="k">WARS WITH WAR HITS</div></div>
                     <div class="bftd-fws-stat"><div class="v">${fmt(s.warHits)}</div><div class="k">WAR HITS</div></div>
                     ${detailedWarDataIncluded ? `
@@ -5373,6 +5950,7 @@ ${clone.outerHTML}
                     ` : ''}
                     <div class="bftd-fws-stat"><div class="v">${fmt(s.warScore, 2)}</div><div class="k">RW REPORT SCORE</div></div>
                 </div>
+                ${tenure.uncertain ? '<div class="bftd-fws-note" style="margin-top:8px">* Membership history is incomplete or estimated. The war count also includes confirmed war-report/activity evidence.</div>' : ''}
             </div>
 
             ${detailedWarDataIncluded ? `
@@ -5541,6 +6119,9 @@ ${clone.outerHTML}
         injectUiV2Css();
         applyTheme();
         buildLauncher();
+        syncPaymentWizardPage();
+        window.addEventListener('hashchange',syncPaymentWizardPage);
+        window.addEventListener('pageshow',syncPaymentWizardPage);
         window.addEventListener('resize', () => {
             document.querySelectorAll('.bftd-fws-panel').forEach(panel => {
                 constrainPanel(panel);
