@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Faction Helper
 // @namespace    https://www.torn.com/
-// @version      1.7.18
+// @version      1.7.19
 // @description  Faction scanner with 1-12 month rolling presets plus temporary Custom scans, Basic/Fast or detailed war-data modes, a rolling 12-month master local data cache, optional accurate per-chain reports, a separate faction-members panel, per-member war/chain/OC/Xanax stats, themed panels, and Torn faction integration.
 // @author       BackFromTheDead Gaming
 // @match        https://www.torn.com/*
@@ -18,7 +18,7 @@
 
     const APP = {
         name: 'Faction Helper',
-        version: '1.7.18',
+        version: '1.7.19',
         keyStorage: 'bftd_fws_api_key_v1',
         cacheStorage: 'bftd_fws_stats_cache_v5',
         xanaxCacheStorage: 'bftd_fws_xanax_cache_v1',
@@ -4049,96 +4049,357 @@
             openPendingPaymentWizard();
         } else window.location.assign(PAYMENT_CONTROL_URL);
     }
-    // RWPH-style manual prefill. Never click a payment button or select a recipient.
-    function paymentFieldMeta(el) {
-        const own=['id','class','name','placeholder','aria-label','title','data-name','data-id','role']
-            .map(a=>el.getAttribute(a)||'').join(' ');
-        const labels=Array.from(el.labels||[]).map(l=>l.textContent||'').join(' ');
-        const labelled=(el.getAttribute('aria-labelledby')||'').split(/\s+/).filter(Boolean)
-            .map(id=>document.getElementById(id)?.textContent||'').join(' ');
-        const wrapper=el.closest('label')||el.parentElement;
-        const context=String(wrapper?.textContent||'').trim().slice(0,240);
-        const normalize=t=>t.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]+/g,' ').toLowerCase();
-        return {own:normalize(`${own} ${labels} ${labelled}`),context:normalize(context)};
-    }
-    function paymentEditableFields() {
-        if (!isPaymentControlPage()) return [];
-        return Array.from(document.querySelectorAll('input, textarea, [contenteditable="true"]')).filter(el=>{
-            if (el.disabled || el.readOnly || el.getAttribute('aria-disabled')==='true' || el.closest('[hidden], [aria-hidden="true"], [inert], .bftd-fws-panel, #rw-pay-all-panel, #rw-payout-helper, #rwph-xanax-send-status, .rw-pay-all-panel')) return false;
-            if (el.tagName==='INPUT' && !['text','search','number','tel'].includes(el.type)) return false;
-            const style=window.getComputedStyle(el);
-            return style.display!=='none' && style.visibility!=='hidden' && style.visibility!=='collapse' && el.getClientRects().length>0;
+    // Payment field detection and native setter adapted from supplied RWPH v1.1.645.
+  let fhRefPayAllActiveScope = null;
+  let fhRefPayAllLastMemberField = null;
+
+  function fhRefPayAllFieldScope(el) {
+    if (!el || !el.closest) return null;
+    const selectors = [
+      "form",
+      "[role='dialog']",
+      "[aria-modal='true']",
+      "[class*='modal']",
+      "[class*='popup']",
+      "[class*='dialog']",
+      "[class*='money']",
+      "[class*='bank']",
+      "[class*='payment']",
+      "[class*='pay']",
+      "[class*='send']",
+      "[class*='give']",
+      "[class*='transfer']",
+      "section",
+      "article",
+      "main"
+    ].join(",");
+    const scope = el.closest(selectors);
+    return (scope && scope !== document.body && scope !== document.documentElement) ? scope : null;
+  }
+
+  function fhRefPayAllFieldsInScope(scope) {
+    if (!isPaymentControlPage()) return [];
+    const root = scope && scope.querySelectorAll ? scope : document;
+    return Array.from(root.querySelectorAll("input, textarea, [contenteditable='true'], [role='textbox'], [role='spinbutton']"))
+      .filter(fhRefSendHelperVisible)
+      .filter((el) => !el.disabled && !el.readOnly && el.getAttribute?.("aria-disabled") !== "true")
+      .filter((el) => !el.closest?.(".bftd-fws-panel, #rw-pay-all-panel, #rw-payout-helper, #rwph-xanax-send-status, .rw-pay-all-panel"))
+      .filter((el) => !fhRefIsPayAllWrongTornPanelField(el))
+      .filter((el) => {
+        const type = String(el.type || "").toLowerCase();
+        return !["hidden", "button", "submit", "reset", "checkbox", "radio", "file", "image", "password"].includes(type);
+      });
+  }
+
+  function fhRefPayAllFieldMeta(el) {
+    if (!el) return "";
+    const attrs = ["id", "class", "name", "placeholder", "aria-label", "title", "data-name", "data-id", "type", "role"];
+    const attrText = attrs.map((a) => String(el.getAttribute?.(a) || "")).join(" ");
+    const wrap = fhRefSendHelperText(el.closest?.("label, div, li, tr, td, section, form") || el.parentElement || el);
+    return `${attrText} ${wrap}`.replace(/\s+/g, " ").toLowerCase();
+  }
+
+  function fhRefPayAllAncestorAttrText(el, maxDepth = 10) {
+    const bits = [];
+    let node = el;
+    for (let depth = 0; node && node !== document.documentElement && depth < maxDepth; depth += 1, node = node.parentElement) {
+      try {
+        ["id", "class", "name", "role", "aria-label", "title", "placeholder", "data-testid", "data-test", "data-name", "data-id"].forEach((attr) => {
+          const value = node.getAttribute?.(attr);
+          if (value) bits.push(value);
         });
+      } catch (_) {}
     }
-    function findPaymentField(action) {
-        const fields=paymentEditableFields();
-        const member=/\b(user|player|member|recipient|username|profile|name|id|torn)\b/;
-        const amount=/\b(amount|money|cash|balance|dollar|payout|funds|value)\b|\$/;
-        const other=/\b(message|comment|reason|note|filter|password|email|chat|global|website)\b/;
-        const scored=fields.map(el=>{
-            const {own,context}=paymentFieldMeta(el);
-            const numeric=['number','tel'].includes(el.type)||/^(numeric|decimal)$/.test(el.getAttribute('inputmode')||'')||el.getAttribute('role')==='spinbutton';
-            let score=0;
-            if (other.test(own)) return {el,score:0};
-            if(action==='member') {
-                if (numeric || amount.test(own)) return {el,score:0};
-                if (member.test(own)) score+=16;
-                if (member.test(context) && !amount.test(context)) score+=8;
-                if (score && /\b(search|target|select)\b/.test(own)) score+=2;
-            } else {
-                if (member.test(own)||/\b(search|qty|quantity)\b/.test(own)) return {el,score:0};
-                if (amount.test(own)) score+=18;
-                if (amount.test(context) && !member.test(context)) score+=9;
-                if (numeric) score+=6;
-                if (score && /\b(give|transfer|deposit|add money)\b/.test(context)) score+=3;
-            }
-            return {el,score};
-        }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score);
-        // Do not guess between equally plausible fields, or an unrelated numeric input.
-        if (!scored.length || (scored[1] && scored[0].score===scored[1].score)) return null;
-        if (action==='amount' && scored[0].score<9) {
-            const recipient=findPaymentField('member');
-            if (!recipient || fields.indexOf(scored[0].el)!==fields.indexOf(recipient)+1) return null;
-        }
-        return scored[0].el;
+    return bits.join(" ").replace(/\s+/g, " ").toLowerCase();
+  }
+
+  function fhRefPayAllNearbyText(el) {
+    const scope = el?.closest?.("form,[role='dialog'],[aria-modal='true'],[class*='modal'],[class*='popup'],[class*='dialog'],[class*='money'],[class*='bank'],[class*='payment'],[class*='pay'],[class*='send'],[class*='give'],[class*='transfer'],section,article,main") || el?.parentElement || el;
+    return fhRefSendHelperText(scope).slice(0, 1800);
+  }
+
+  function fhRefPayAllHasMoneyContext(el) {
+    const scope = el?.closest?.("form,[role='dialog'],[aria-modal='true'],[class*='modal'],[class*='popup'],[class*='dialog'],[class*='money'],[class*='bank'],[class*='payment'],[class*='pay'],[class*='give'],[class*='transfer'],[id*='money'],[id*='bank'],[id*='payment'],[id*='pay'],[id*='give'],[id*='transfer']") || el?.closest?.("label,div,li,tr,td") || el?.parentElement || el;
+    const text = `${fhRefPayAllAncestorAttrText(el)} ${fhRefSendHelperText(scope).slice(0, 1400)}`;
+    return /\b(add\s*to\s*balance|add\s*money|give\s*money|give\s*cash|send\s*money|money|cash|balance|bank|banking|vault|transfer|deposit|payment|payout|pay\s*member|member\s*balance|faction\s*controls)\b/i.test(text);
+  }
+
+  function fhRefIsPayAllWrongTornPanelField(el) {
+    if (!el || !el.closest) return true;
+    if (el.closest(".bftd-fws-panel, #rw-pay-all-panel, #rw-payout-helper, #rwph-xanax-send-status, .rw-pay-all-panel")) return true;
+
+    const attrText = fhRefPayAllAncestorAttrText(el);
+    const fieldText = `${fhRefPayAllFieldMeta(el)} ${fhRefPayAllNearbyText(el)}`;
+    const hasMoneyContext = fhRefPayAllHasMoneyContext(el);
+    const own = ["id", "class", "name", "placeholder", "aria-label", "title"].map(a => el.getAttribute?.(a) || "").join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g," ").toLowerCase();
+    if (el.closest('[hidden], [aria-hidden="true"], [inert]')) return true;
+    if (/\b(chat|chatbox|chatroom|chatlist|chat-window|chat-box|messagebox|emoji|emoticon)\b/i.test(attrText)) return true;
+    if (/\b(message|comment|reason|note|password|api\s*key|global\s*search|filter|settings|preferences)\b/.test(own)) return true;
+
+    // Torn chat/settings panels live in the bottom-right and often expose generic textboxes first.
+    // Never let those fields become the Ranked War Payouts target, even when they are open over faction controls.
+    const chatSettingsRe = /\b(chat|chatbox|chat-window|chat_box|chatroom|chat-list|chatlist|message-box|messagebox|emoji|emoticon|smiley|settings|preferences|preference|options|option-panel|quicklink|quick-link|sidebar|side-bar|notification|notepad|notes|profile-quick|footer)\b/i;
+    const fieldDenyRe = /\b(chat|message|comment|reason|note|emoji|settings|preferences|filter|api\s*key|password|search\s*settings)\b/i;
+
+    if (!hasMoneyContext && (chatSettingsRe.test(attrText) || fieldDenyRe.test(fieldText))) return true;
+
+    try {
+      const r = el.getBoundingClientRect();
+      const w = Math.max(document.documentElement.clientWidth || 0, window.innerWidth || 0);
+      const h = Math.max(document.documentElement.clientHeight || 0, window.innerHeight || 0);
+      const bottomRightOverlay = r.width > 0 && r.height > 0 && r.right > w * 0.52 && r.bottom > h * 0.52 && r.width <= Math.min(560, w * 0.58);
+      if (!hasMoneyContext && bottomRightOverlay) return true;
+    } catch (_) {}
+
+    return false;
+  }
+
+  function fhRefPayAllEditableFields(scope = null) {
+    return fhRefPayAllFieldsInScope(scope || document);
+  }
+
+  function fhRefFindPayAllMemberField() {
+    const fields = fhRefPayAllEditableFields().filter(el => !["number", "tel"].includes(String(el.type || "").toLowerCase()) && !/^(numeric|decimal)$/.test(el.getAttribute?.("inputmode") || ""));
+    const scored = fields.map((el, index) => {
+      const meta = fhRefPayAllFieldMeta(el);
+      const own = ["id", "class", "name", "placeholder", "aria-label", "title"].map(a=>el.getAttribute?.(a)||"").join(" ").replace(/([a-z])([A-Z])/g,"$1 $2").replace(/[_-]+/g," ").toLowerCase();
+      const recipient = /\b(user|player|member|recipient|username|name|id|torn)\b/;
+      const amount = /\b(amount|money|cash|balance|dollar|qty|quantity|message|comment|reason|note)\b/;
+      if (amount.test(own) && !recipient.test(own)) return {el,score:0};
+      let score = 0;
+      if (recipient.test(own)) score += 24;
+      if (recipient.test(meta)) score += 8;
+      if (/\b(to|add|target|search)\b/.test(meta)) score += 2;
+      if ((el.tagName || "").toLowerCase() === "input" && ["text", "search", ""].includes(String(el.type || "").toLowerCase())) score += 2;
+      if (amount.test(meta) && !recipient.test(own) && !fhRefPayAllHasMoneyContext(el)) score -= 12;
+      if (fhRefPayAllHasMoneyContext(el)) score += 5;
+      if (!recipient.test(meta) && !recipient.test(own) && !fhRefPayAllHasMoneyContext(el)) score = 0;
+      return {el,score};
+    }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score);
+    return scored[0]?.el || null;
+  }
+
+  function fhRefFindPayAllAmountField(scope = null) {
+    const scopedFields = scope ? fhRefPayAllEditableFields(scope) : [];
+    const candidates = scopedFields.some(el => el !== fhRefPayAllLastMemberField) ? scopedFields : fhRefPayAllEditableFields();
+    const fields = candidates.filter(el => {
+      if (el === fhRefPayAllLastMemberField) return false;
+      const own = ["name", "id", "placeholder", "aria-label"].map(a=>el.getAttribute?.(a)||"").join(" ").replace(/([a-z])([A-Z])/g,"$1 $2").replace(/[_-]+/g," ").toLowerCase();
+      return !/\b(member|recipient|username|player|user|search)\b/.test(own) || /\b(amount|money|cash|balance|payout)\b/.test(own);
+    });
+    const amountRe = /\b(amount|money|cash|balance|dollar|payout|payment|pay|value|funds|give|transfer|deposit|send|add\s*money|add\s*to\s*balance)\b/;
+    const hardNoRe = /\b(message|comment|reason|note|search|filter|api|key|code)\b/;
+    const memberRe = /\b(user|player|member|recipient|username|profile|name|id|torn)\b/;
+
+    const fieldTypeScore = (el) => {
+      const type = String(el.type || "").toLowerCase();
+      const inputMode = String(el.getAttribute?.("inputmode") || "").toLowerCase();
+      let score = 0;
+      if (["number", "tel"].includes(type)) score += 10;
+      if (/\b(numeric|decimal)\b/.test(inputMode)) score += 8;
+      if (el.getAttribute?.("role") === "spinbutton") score += 6;
+      if ((el.tagName || "").toLowerCase() === "input" && ["text", "", "tel", "number"].includes(type)) score += 2;
+      return score;
+    };
+
+    // Best case: Torn exposes useful field text, name, id, placeholder, type, role, or inputmode.
+    // When Name + ID was clicked first, prefer amount-like fields after that current member field.
+    const memberIndex = fhRefPayAllLastMemberField ? candidates.indexOf(fhRefPayAllLastMemberField) : -1;
+    const scored = fields.map((el, index) => {
+      const meta = fhRefPayAllFieldMeta(el);
+      const hasAmountWords = amountRe.test(meta) || /[$]/.test(meta);
+      let score = fieldTypeScore(el);
+      if (hasAmountWords) score += 18;
+      if (/\b(add\s*money|add\s*to\s*balance|give|transfer|deposit|send|payment|payout)\b/.test(meta)) score += 8;
+      if (/[$]/.test(meta)) score += 5;
+      // Do not reject an amount field just because the surrounding Torn form also contains member text.
+      // Only penalize member/search words when the field has no money/amount clues.
+      if (memberRe.test(meta) && !hasAmountWords) score -= 18;
+      if (hardNoRe.test(meta) && !hasAmountWords) score -= 20;
+      if (memberIndex >= 0) {
+        if (candidates.indexOf(el) > memberIndex) score += 6;
+        else score -= 10;
+        score -= Math.min(Math.abs(candidates.indexOf(el) - memberIndex), 20) * 0.02;
+      } else {
+        score += Math.min(index, 8) * 0.05;
+      }
+      return { el, score, meta, hasAmountWords };
+    }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
+
+    if (scored[0]?.el) return scored[0].el;
+
+    const numeric = fields.find((el) => {
+      const meta = fhRefPayAllFieldMeta(el);
+      const typeScore = fieldTypeScore(el);
+      if (!typeScore) return false;
+      return !hardNoRe.test(meta) && !/\b(search|filter|message|comment|reason|note)\b/.test(meta);
+    });
+    if (numeric) return numeric;
+
+    // Last-resort Torn fallback: after the current member field is visible, use the next editable field in the same active payment form.
+    const memberField = fhRefPayAllLastMemberField && fhRefSendHelperVisible(fhRefPayAllLastMemberField)
+      ? fhRefPayAllLastMemberField
+      : fhRefFindPayAllMemberField();
+    const startIndex = memberField ? candidates.indexOf(memberField) + 1 : 0;
+    const afterMember = fields.filter(el=>candidates.indexOf(el)>=Math.max(0,startIndex)).find((el) => {
+      const meta = fhRefPayAllFieldMeta(el);
+      const type = String(el.type || "").toLowerCase();
+      if (["search", "email", "url"].includes(type)) return false;
+      if (hardNoRe.test(meta)) return false;
+      if (amountRe.test(meta) || fieldTypeScore(el) > 0) return true;
+      return !memberRe.test(meta);
+    });
+    return afterMember || null;
+  }
+
+  function fhRefIsTouchPhoneOrPda() {
+    try {
+      return !!(window.matchMedia?.("(max-width: 760px), (pointer: coarse)")?.matches || /Android|iPhone|iPad|iPod|Mobile|TornPDA|Torn PDA/i.test(navigator.userAgent || ""));
+    } catch (_) {
+      return false;
     }
-    function paymentTouchMode() {
-        return !!(window.matchMedia?.('(max-width: 760px), (pointer: coarse)')?.matches || /Android|iPhone|iPad|iPod|Mobile|TornPDA|Torn PDA/i.test(navigator.userAgent||''));
+  }
+
+  function fhRefSetPayAllFieldValue(el, value) {
+    if (!el || fhRefIsPayAllWrongTornPanelField(el)) return false;
+
+    const text = String(value ?? "");
+    const touchMode = fhRefIsTouchPhoneOrPda();
+
+    // On Torn PDA/phones, focusing Torn's payment fields opens the software keypad.
+    // For the Ranked War Payouts we set values silently and blur afterwards, so Prefill buttons stay fast.
+    if (!/^(INPUT|TEXTAREA)$/i.test(el.tagName || "") && (el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("role") === "textbox")) {
+      if (!touchMode) return fhRefSetContentEditable(el, text);
+      try {
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: text, inputType: "insertText" }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        el.dispatchEvent(new Event("blur", { bubbles: true }));
+        el.blur?.();
+        document.activeElement?.blur?.();
+        return true;
+      } catch (_) {
+        return false;
+      }
     }
-    function prefillPaymentField(action,value) {
-        const el=findPaymentField(action);
-        if (!el) return false;
-        const touch=paymentTouchMode(), text=String(value);
-        const oldMode=el.getAttribute('inputmode'), oldReadonly=el.readOnly;
-        const nativeField=el.tagName==='INPUT'||el.tagName==='TEXTAREA';
+
+    let oldReadOnly;
+    let hadReadOnly = false;
+    let oldInputMode;
+    if (touchMode) {
+      try {
+        oldReadOnly = el.readOnly;
+        hadReadOnly = el.hasAttribute?.("readonly") || false;
+        oldInputMode = el.getAttribute?.("inputmode");
+        el.setAttribute?.("inputmode", "none");
+        // Keep the field from summoning the keypad if the browser focuses it because of Torn handlers.
+        try { el.readOnly = true; } catch (_) {}
+      } catch (_) {}
+    } else {
+      el.focus?.({ preventScroll: true });
+      el.click?.();
+    }
+
+    try {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, "value");
+      if (desc?.set) desc.set.call(el, text);
+      else el.value = text;
+    } catch {
+      try { el.value = text; } catch { return false; }
+    } finally {
+      if (touchMode) {
         try {
-            if (touch) {
-                el.setAttribute('inputmode','none');
-                if(nativeField) el.readOnly=true;
-            } else el.focus?.({preventScroll:true});
-            if (nativeField) {
-                const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
-                const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;
-                if(setter) setter.call(el,text); else el.value=text;
-            } else if (el.isContentEditable) el.textContent=text;
-            else return false;
-            // Native setter + bubbling events notify React and other controlled inputs.
-            if(nativeField && touch) el.readOnly=oldReadonly;
-            try { el.dispatchEvent(new InputEvent('input',{bubbles:true,data:text,inputType:'insertText'})); }
-            catch { el.dispatchEvent(new Event('input',{bubbles:true})); }
-            el.dispatchEvent(new Event('change',{bubbles:true}));
-            if(typeof KeyboardEvent==='function') el.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:'0',code:'Digit0'}));
-            if(touch) el.blur?.();
-            const actual=String(nativeField?el.value:el.textContent);
-            return el.isConnected && (action==='amount'?actual.replace(/[$,\s]/g,'')===text:actual===text);
-        } catch { return false; }
-        finally {
-            if(touch) {
-                if(oldMode===null) el.removeAttribute('inputmode'); else el.setAttribute('inputmode',oldMode);
-                if(nativeField) el.readOnly=oldReadonly;
-            }
-        }
+          if (oldInputMode === null || oldInputMode === undefined) el.removeAttribute?.("inputmode");
+          else el.setAttribute?.("inputmode", oldInputMode);
+          try { el.readOnly = oldReadOnly; } catch (_) {}
+          if (!hadReadOnly) el.removeAttribute?.("readonly");
+        } catch (_) {}
+      }
     }
+
+    try { el.setAttribute?.("value", text); } catch {}
+    [
+      new InputEvent("beforeinput", { bubbles: true, cancelable: true, data: text, inputType: "insertText" }),
+      new InputEvent("input", { bubbles: true, cancelable: true, data: text, inputType: "insertText" }),
+      new Event("change", { bubbles: true }),
+      new KeyboardEvent("keyup", { bubbles: true, key: "0", code: "Digit0" }),
+      new Event("blur", { bubbles: true }),
+    ].forEach((evt) => { try { el.dispatchEvent(evt); } catch {} });
+
+    if (touchMode) {
+      try { el.blur?.(); } catch (_) {}
+      try { document.activeElement?.blur?.(); } catch (_) {}
+    }
+
+    return true;
+  }
+
+  function fhRefSendHelperVisible(el) {
+    if (!el || el.isConnected === false) return false;
+    const s = window.getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden" && s.opacity !== "0" && el.offsetWidth > 0 && el.offsetHeight > 0;
+  }
+
+  function fhRefSendHelperText(el) {
+    return String(el?.textContent || el?.value || el?.getAttribute?.("title") || el?.getAttribute?.("aria-label") || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  function fhRefSetContentEditable(el, value) {
+    if (!el) return false;
+    const touchMode = fhRefIsTouchPhoneOrPda();
+    if (!touchMode) {
+      el.focus?.({ preventScroll: true });
+      el.click?.();
+    }
+    el.textContent = String(value ?? "");
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: value, inputType: "insertText" }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    if (touchMode) {
+      try { el.blur?.(); } catch (_) {}
+      try { document.activeElement?.blur?.(); } catch (_) {}
+    }
+    return true;
+  }
+
+
+  function paymentTouchMode() { return fhRefIsTouchPhoneOrPda(); }
+  function resetPaymentPrefillScope() {
+    fhRefPayAllActiveScope = null;
+    fhRefPayAllLastMemberField = null;
+  }
+  async function prefillPaymentField(action, value, stillCurrent = () => true) {
+    if (!isPaymentControlPage() || !stillCurrent()) return false;
+    const text = String(value);
+    if (action === 'member') {
+      const field = fhRefFindPayAllMemberField();
+      fhRefPayAllLastMemberField = field || null;
+      fhRefPayAllActiveScope = fhRefPayAllFieldScope(field) || null;
+      const filled = fhRefSetPayAllFieldValue(field, text);
+      await new Promise(resolve => setTimeout(resolve, 120));
+      if (stillCurrent() && field && fhRefSendHelperVisible(field)) {
+        fhRefPayAllLastMemberField = field;
+        fhRefPayAllActiveScope = fhRefPayAllFieldScope(field) || fhRefPayAllActiveScope;
+      }
+      return filled;
+    }
+    if (action !== 'amount') return false;
+    for (let attempt = 0; attempt <= 6; attempt++) {
+      if (!stillCurrent() || !isPaymentControlPage()) return false;
+      const scope = fhRefPayAllActiveScope && fhRefSendHelperVisible(fhRefPayAllActiveScope) ? fhRefPayAllActiveScope : null;
+      const field = fhRefFindPayAllAmountField(scope);
+      if (fhRefSetPayAllFieldValue(field, text)) {
+        const actual = String(/^(INPUT|TEXTAREA)$/i.test(field.tagName || '') ? field.value : field.textContent).replace(/[$,\s]/g, '');
+        if (actual === text) return true;
+      }
+      if (attempt < 6) await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    return false;
+  }
+
     async function copyPaymentText(value) {
         if (navigator.clipboard?.writeText) {
             try { await navigator.clipboard.writeText(value); return; } catch { /* older browsers / PDA */ }
@@ -4160,6 +4421,7 @@
         // Only the wizard is visible; leave Torn's own controls unobstructed.
         document.querySelectorAll('.bftd-fws-panel').forEach(panel=>{savePanelGeometry(panel);panel.remove();});
         const panel=panelShell('bftd-fws-payment-wizard','Payment Copy Wizard',`${data.factionName} [${data.factionId}]`);
+        resetPaymentPrefillScope();
         const body=panel.querySelector('.bftd-fws-body');
         const money=v=>`$${BigInt(v).toLocaleString('en-US')}`;
         const close=()=>{
@@ -4172,7 +4434,7 @@
         const newClose=oldClose.cloneNode(true);oldClose.replaceWith(newClose);newClose.addEventListener('click',close);
         function transition(update) {
             const next={...data,...update};
-            try { savePaymentWizard(next);data=next;render(); }
+            try { savePaymentWizard(next);if(next.index!==data.index) resetPaymentPrefillScope();data=next;render(); }
             catch(err) { const status=body.querySelector('[data-wizard-status]');if(status) status.textContent=err.message; }
         }
         function render() {
@@ -4180,37 +4442,43 @@
             const button=(action,label,extra='')=>`<button type="button" class="bftd-fws-btn ${extra}" data-wizard-action="${action}">${label}</button>`;
             const status='<div class="bftd-fws-note" data-wizard-status role="status" style="margin-top:8px"></div>';
             if(data.index===-1) {
-                body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card ${data.accepted?'':'fh-wizard-warning'}"><div style="font-weight:800;color:var(--bftd-text);margin-bottom:8px">PAYMENT WARNING</div><div class="bftd-fws-note">Verify the faction, recipient ID and amount in Torn before each payment. This wizard copies and attempts to fill visible payment fields. You must manually submit and confirm every payment in Torn. The wizard cannot detect whether money was sent. Do not pay the same recipient twice. Former members may not be payable through faction controls; check them separately. Only positive payouts are included.</div></div><div class="bftd-fws-row wrap">${data.accepted?'<button class="bftd-fws-btn secondary" disabled>WARNING ACCEPTED</button>':button('accept','ACCEPT WARNING','fh-wizard-attention')}${data.accepted?button('start','START PAYMENTS','fh-wizard-attention'):'<button class="bftd-fws-btn" disabled>START PAYMENTS</button>'}</div>${status}`;
+                body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card ${data.accepted?'':'fh-wizard-warning'}"><div style="font-weight:800;color:var(--bftd-text);margin-bottom:8px">PAYMENT WARNING</div><div class="bftd-fws-note">Before every payment, manually check Torn faction controls are set to Add To Balance, not Give money. Verify the faction, recipient ID and amount in Torn before each payment. This wizard copies and attempts to fill visible payment fields. You must manually submit and confirm every payment in Torn. The wizard cannot detect whether money was sent. Do not pay the same recipient twice. Former members may not be payable through faction controls; check them separately. Only positive payouts are included.</div></div><div class="bftd-fws-row wrap">${data.accepted?'<button class="bftd-fws-btn secondary" disabled>WARNING ACCEPTED</button>':button('accept','ACCEPT WARNING','fh-wizard-attention')}${data.accepted?button('start','START PAYMENTS','fh-wizard-attention'):'<button class="bftd-fws-btn" disabled>START PAYMENTS</button>'}</div>${status}`;
             } else if(data.index===data.rows.length) {
                 body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card"><div style="font-weight:800;margin-bottom:8px">PAYMENT LIST COMPLETE</div><div class="bftd-fws-note">You reached the end of the list. This does not verify that any payments were sent. Check Torn's payment records before closing.</div></div><div class="bftd-fws-row wrap">${button('back','BACK','secondary')}${button('close','CLOSE')}</div>${status}`;
             } else {
                 const row=data.rows[data.index];
                 const nameText=`${row.name} [${row.id}]`;
                 const copied=data.copied[row.id] || {};
-                body.innerHTML=`<div class="bftd-fws-card">${info}<div style="font-weight:800;margin-top:8px">PAYMENT ${data.index+1} / ${data.rows.length}</div><progress style="width:100%" max="${data.rows.length}" value="${data.index+1}"></progress></div><div class="bftd-fws-card"><div class="bftd-fws-member-name">${esc(nameText)}</div>${row.current?'':'<div class="fh-wizard-warning bftd-fws-note" style="padding:8px;margin-top:6px">Not on the scanned current roster. Verify whether this recipient can be paid in faction controls; arrange any alternative manually.</div>'}<div class="bftd-fws-grid" style="margin:8px 0"><div class="bftd-fws-stat"><div class="v">${fmt(row.hits)}</div><div class="k">WAR HITS</div></div><div class="bftd-fws-stat"><div class="v">${fmt(row.wars)}</div><div class="k">WARS WITH HITS</div></div></div><div class="bftd-fws-stat"><div class="v" style="overflow-wrap:anywhere">${money(row.pay)}</div><div class="k">MEMBER PAYOUT</div></div><div style="margin-top:10px"><label>MEMBER NAME + ID<input class="bftd-fws-input" data-wizard-copy-field="member" readonly inputmode="none" value="${esc(nameText)}"></label>${button('member',copied.member?'MEMBER + ID COPIED — COPY AGAIN':'COPY MEMBER + ID')}</div><div style="margin-top:10px"><label>PAYMENT AMOUNT<input class="bftd-fws-input" data-wizard-copy-field="amount" readonly inputmode="none" value="${esc(row.pay)}"></label>${button('amount',copied.amount?'AMOUNT COPIED — COPY AGAIN':'COPY AMOUNT')}</div><div class="bftd-fws-note" style="margin-top:8px">Copy buttons also fill Torn’s visible payment fields when found. Open the payment form manually, select the correct recipient if required, verify the details and manually confirm before continuing.</div></div><div class="bftd-fws-row wrap">${button('back','BACK','secondary')}${button('next',data.index===data.rows.length-1?'FINISH PAYMENTS':'NEXT PAYMENT')}</div>${status}`;
+                body.innerHTML=`<div class="bftd-fws-card">${info}<div style="font-weight:800;margin-top:8px">PAYMENT ${data.index+1} / ${data.rows.length}</div><progress style="width:100%" max="${data.rows.length}" value="${data.index+1}"></progress></div><div class="bftd-fws-card"><div class="bftd-fws-member-name">${esc(nameText)}</div>${row.current?'':'<div class="fh-wizard-warning bftd-fws-note" style="padding:8px;margin-top:6px">Not on the scanned current roster. Verify whether this recipient can be paid in faction controls; arrange any alternative manually.</div>'}<div class="bftd-fws-grid" style="margin:8px 0"><div class="bftd-fws-stat"><div class="v">${fmt(row.hits)}</div><div class="k">WAR HITS</div></div><div class="bftd-fws-stat"><div class="v">${fmt(row.wars)}</div><div class="k">WARS WITH HITS</div></div></div><div class="bftd-fws-stat"><div class="v" style="overflow-wrap:anywhere">${money(row.pay)}</div><div class="k">MEMBER PAYOUT</div></div><div style="margin-top:10px"><label>MEMBER NAME + ID<input class="bftd-fws-input" data-wizard-copy-field="member" readonly inputmode="none" value="${esc(nameText)}"></label>${button('member',copied.member?'MEMBER + ID PREPARED — COPY AGAIN':'COPY MEMBER + ID')}</div><div style="margin-top:10px"><label>PAYMENT AMOUNT<input class="bftd-fws-input" data-wizard-copy-field="amount" readonly inputmode="none" value="${esc(row.pay)}"></label>${button('amount',copied.amount?'AMOUNT PREPARED — COPY AGAIN':'COPY AMOUNT')}</div><div class="bftd-fws-note" style="margin-top:8px">Copy buttons also fill Torn’s visible payment fields when found. Open the payment form manually, select the correct recipient if required, verify the details and manually confirm before continuing.</div></div><div class="bftd-fws-row wrap">${button('back','BACK','secondary')}${button('next',data.index===data.rows.length-1?'FINISH PAYMENTS':'NEXT PAYMENT')}</div>${status}`;
             }
             body.querySelectorAll('[data-wizard-copy-field]').forEach(field=>field.addEventListener('click',()=>field.select()));
             body.querySelectorAll('[data-wizard-action]').forEach(btn=>btn.addEventListener('click',async()=>{
                 const action=btn.dataset.wizardAction;
                 if (action==='accept' && data.index===-1) return transition({accepted:true});
                 if (action==='start' && data.accepted && data.index===-1) return transition({index:0});
+                if (body.dataset.prefillBusy==='1' && ['member','amount','next','back'].includes(action)) return;
                 if (action==='back' && data.index>=0) return transition({index:data.index-1});
                 if (action==='next' && data.index>=0 && data.index<data.rows.length) return transition({index:data.index+1});
                 if (action==='close') return close();
                 if (!['member','amount'].includes(action) || data.index<0 || data.index>=data.rows.length) return;
                 const index=data.index,row=data.rows[index];
+                if(body.dataset.prefillBusy==='1') return;
+                body.dataset.prefillBusy='1';
                 const field=body.querySelector(`[data-wizard-copy-field="${action}"]`);
                 const value=action==='member'?`${row.name} [${row.id}]`:row.pay;
-                // Fill synchronously on the user's click; still attempt clipboard copy if no field is found.
-                const filled=prefillPaymentField(action,value);
-                let copiedOk=false;
-                try { await copyPaymentText(value); copiedOk=true; } catch { /* manual fallback below */ }
+                // Start prefill and clipboard copy on the user's click; retry newly rendered amount fields.
+                let filled=false,copiedOk=false;
+                try {
+                    const filling=prefillPaymentField(action,value,()=>panel.isConnected && data.index===index);
+                    const copying=copyPaymentText(value).then(()=>true,()=>false);
+                    [filled,copiedOk]=await Promise.all([filling.catch(()=>false),copying]);
+                } finally { delete body.dataset.prefillBusy; }
                 if(!panel.isConnected || data.index!==index) return;
-                if(copiedOk) transition({copied:{...data.copied,[row.id]:{...data.copied[row.id],[action]:true}}});
+                if(copiedOk || filled) transition({copied:{...data.copied,[row.id]:{...data.copied[row.id],[action]:true}}});
                 const status=body.querySelector('[data-wizard-status]');
                 if(status) status.textContent=filled
                     ? (copiedOk?'Copied and filled Torn’s field. ':'Filled Torn’s field; clipboard unavailable. ')+'Verify the recipient and amount before confirming manually.'
-                    : copiedOk?'Copied. No unambiguous visible payment field was found or Torn rejected the value. Open the payment form and paste manually if needed.'
+                    : copiedOk?'Copied. No matching visible payment field was found or Torn rejected the value. Open the payment form and paste manually if needed.'
                     : 'Unable to fill or copy. Open the payment form and select/copy the displayed value manually.';
                 if(!filled && !copiedOk && !paymentTouchMode()) field?.select();
             }));
