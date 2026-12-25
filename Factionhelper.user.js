@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Faction Helper
 // @namespace    https://www.torn.com/
-// @version      1.7.24
+// @version      1.7.25
 // @description  Faction scanner with 1-12 month rolling presets plus temporary Custom scans, Basic/Fast or detailed war-data modes, a rolling 12-month master local data cache, optional accurate per-chain reports, a separate faction-members panel, per-member war/chain/OC/Xanax stats, themed panels, and Torn faction integration.
 // @author       BackFromTheDead Gaming
 // @match        https://www.torn.com/*
@@ -18,7 +18,7 @@
 
     const APP = {
         name: 'Faction Helper',
-        version: '1.7.24',
+        version: '1.7.25',
         keyStorage: 'bftd_fws_api_key_v1',
         cacheStorage: 'bftd_fws_stats_cache_v5',
         xanaxCacheStorage: 'bftd_fws_xanax_cache_v1',
@@ -3923,7 +3923,22 @@
         return Array.from({length:max/step+1},(_,i)=>i*step).map(value=>`<option value="${value}" ${value===selected?'selected':''}>${value?label(value):'None'}</option>`).join('');
     }
 
-    function calculatePayoutRows(snapshot, amount, filters = {}, cached = {}) {
+    async function fetchPayoutRosterIds(factionId) {
+        let payload;
+        try {
+            payload = await gmJson(apiUrl(`/faction/${factionId}/members`, {striptags:'true', timestamp:Math.floor(Date.now()/1000)}));
+        } catch (err) {
+            throw new Error(`Could not refresh the faction roster: ${err.message} Calculate again to retry.`);
+        }
+        const members = normalizeMembers(payload);
+        const memberIds = new Set(members.map(member=>Number(member?.id)));
+        if (!members.length || memberIds.size !== members.length || [...memberIds].some(id=>!Number.isSafeInteger(id) || id<=0)) {
+            throw new Error('Torn returned an invalid faction roster. Calculate again to retry.');
+        }
+        return memberIds;
+    }
+
+    function calculatePayoutRows(snapshot, amount, filters, cached, currentMemberIds) {
         const payPerWar = filters.payPerWar === true;
         const participationPercent = filters.participationPercent ?? 0;
         const tenureMonths = filters.tenureMonths ?? 0;
@@ -3937,6 +3952,7 @@
         const validatedRows = snapshot.rows.map(row=>{
             if (!Number.isSafeInteger(row.id) || row.id <= 0 || ids.has(row.id) || !Number.isSafeInteger(row.hits) || row.hits < 0 || !Number.isSafeInteger(row.wars) || row.wars < 0 || !Number.isSafeInteger(row.highest) || row.highest < 0 || row.highest > row.hits || row.wars > row.hits || (row.hits > 0 && (!row.wars || !row.highest)) || (!row.hits && (row.wars || row.highest))) throw new Error('Invalid saved payout data. Run a new scan.');
             ids.add(row.id);
+            if (!currentMemberIds.has(row.id)) return {...row,eligible:false};
             const eligibility = (requireParticipation || requireTenure) ? payoutEligibilityStats(cached,row,membersById,participationPercent) : null;
             const participationOK = !requireParticipation || (eligibility.requiredWars !== null && Number.isSafeInteger(eligibility.warsWithWarHits) && eligibility.warsWithWarHits >= eligibility.requiredWars);
             const tenureOK = !requireTenure || (eligibility.tenureDays !== null && eligibility.tenureDays >= tenureMonths*30);
@@ -3948,7 +3964,7 @@
         const excluded = validatedRows.filter(row=>!row.eligible);
         const excludedHits = excluded.reduce((sum,row)=>sum+BigInt(row.hits),0n);
         const totalHits = rows.reduce((sum,row)=>sum+BigInt(row.hits),0n);
-        if (!totalHits) throw new Error(requireParticipation || requireTenure ? 'No members with war hits meet the enabled requirements. Change the dropdown requirements and calculate again.' : 'No qualifying ranked-war hits were recorded in this scan.');
+        if (!totalHits) throw new Error(requireParticipation || requireTenure ? 'No current faction members with qualifying war hits meet the enabled requirements.' : 'No current faction members have qualifying ranked-war hits in this scan.');
         const totalWars = rows.reduce((sum,row)=>sum+BigInt(row.wars),0n);
         const excludedWars = excluded.reduce((sum,row)=>sum+BigInt(row.wars),0n);
         const weight = row=>payPerWar ? row.wars : row.hits;
@@ -3973,7 +3989,7 @@
         const error = !snapshot || snapshot.version !== 1 || snapshot.from !== cached.range.from || snapshot.to !== cached.range.to ? 'Run a fresh scan to prepare date-accurate payout data. Existing cached member stats are unchanged.' : snapshot.error;
         return `<div class="bftd-fws-card">
             <div style="font-weight:800;margin-bottom:6px">End Of Year Bonus Calculator</div>
-            <div class="bftd-fws-note" style="margin-bottom:8px">Split a total Torn-dollar payout by successful ranked-war hits or wars with at least one qualifying hit within ${esc(dateTime(cached.range.from))} → ${esc(dateTime(cached.range.to))}. Optional filters use recorded membership and war statistics from this saved scan. Eligible members receive credit for all their qualifying hits or distinct wars, according to the selected payout method, regardless of the member search.</div>
+            <div class="bftd-fws-note" style="margin-bottom:8px">Split a total Torn-dollar payout by successful ranked-war hits or wars with at least one qualifying hit within ${esc(dateTime(cached.range.from))} → ${esc(dateTime(cached.range.to))}. Calculate checks Torn’s current faction roster. Optional filters use recorded membership and war statistics from this saved scan. Eligible members receive credit for all their qualifying hits or distinct wars, according to the selected payout method, regardless of the member search.</div>
             <div class="bftd-fws-row wrap" style="align-items:center">
                 <div style="display:flex;flex:1 1 420px;min-width:0;gap:8px;flex-wrap:wrap;align-items:flex-end">
                     <div style="flex:1 1 240px;min-width:0">
@@ -4014,9 +4030,16 @@
         participationInput?.addEventListener('change',()=>{state.payoutParticipationPercent=Number(participationInput.value); if(error) error.hidden=true; document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();});
         tenureInput?.addEventListener('change',()=>{state.payoutTenureMonths=Number(tenureInput.value); if(error) error.hidden=true; document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();});
         input?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();button?.click();}});
-        button?.addEventListener('click',()=>{
+        button?.addEventListener('click',async ()=>{
+            const controls = [input,perWarInput,participationInput,tenureInput,button];
+            controls.forEach(control=>{control.disabled=true;});
+            button.textContent='CHECKING ROSTER…';
+            if(error) error.hidden=true;
+            document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();
             try {
                 const range = getPresetRange();
+                const factionId = Number(state.faction?.id);
+                if (!Number.isSafeInteger(factionId) || factionId<=0) throw new Error('Open Faction Helper with a valid faction before calculating.');
                 if (state.scanRunning || !cacheEntryMatchesRange(cached,range)) throw new Error('The scan dates have changed. Load or run the selected scan first.');
                 const latest = getCached(range);
                 if (!latest || latest.generatedAt !== cached.generatedAt) throw new Error('The saved scan has changed. Reopen the scan results before calculating.');
@@ -4025,12 +4048,19 @@
                 const amount = parsePayoutAmount(input.value);
                 input.value=amount.toLocaleString('en-US');
                 state.payoutAmount=input.value;
-                const result = calculatePayoutRows(snapshot,amount,{participationPercent:Number(participationInput.value),tenureMonths:Number(tenureInput.value),payPerWar:perWarInput.checked},cached);
-                if(error) error.hidden=true;
+                const currentMemberIds = await fetchPayoutRosterIds(factionId);
+                if (!button.isConnected) return;
+                const currentRange = getPresetRange();
+                if (state.scanRunning || Number(state.faction?.id) !== factionId || !cacheEntryMatchesRange(cached,currentRange) || getCached(currentRange)?.generatedAt !== cached.generatedAt) {
+                    throw new Error('The saved scan or faction has changed. Reopen the scan results before calculating.');
+                }
+                const result = calculatePayoutRows(snapshot,amount,{participationPercent:Number(participationInput.value),tenureMonths:Number(tenureInput.value),payPerWar:perWarInput.checked},cached,currentMemberIds);
                 openPayoutResults(cached,result);
             } catch(err) {
-                document.getElementById('bftd-fws-payout')?.remove(); document.getElementById('bftd-fws-bonus-newsletter')?.remove();
-                if(error){error.textContent=err.message || String(err);error.hidden=false;}
+                if(button.isConnected && error){error.textContent=err.message || String(err);error.hidden=false;}
+            } finally {
+                controls.forEach(control=>{control.disabled=false;});
+                button.textContent='CALCULATE';
             }
         });
     }
@@ -4052,11 +4082,11 @@
             <div class="bftd-fws-grid">
                 ${stat('TOTAL PAYOUT',money(result.amount))}${stat('ELIGIBLE WAR HITS',result.totalHits.toLocaleString('en-US'))}${stat('PAYOUT METHOD',result.payPerWar?'Per war':'Per hit')}${result.payPerWar?stat('ELIGIBLE MEMBER-WARS',result.totalWars.toLocaleString('en-US')):''}${stat(result.payPerWar?'APPROX. PAY PER WAR':'APPROX. PAY PER HIT',rate)}${stat('MEMBERS WITH HITS',fmt(paid))}${stat('TOTAL DISTRIBUTED',money(distributed))}${stat('UNALLOCATED',money(result.amount-distributed))}${stat('MIN. WAR PARTICIPATION',result.participationPercent?result.participationPercent+'%':'None')}${stat('MIN. FACTION MEMBERSHIP',payoutMonthLabel(result.tenureMonths))}${stat('MEMBERS EXCLUDED',fmt(result.excludedCount))}${stat('EXCLUDED WAR HITS',result.excludedHits.toLocaleString('en-US'))}${result.payPerWar?stat('EXCLUDED MEMBER-WARS',result.excludedWars.toLocaleString('en-US')):''}
             </div>
-            <div class="bftd-fws-note" style="margin-top:8px">${fmt(cached.payoutSnapshot.fullWars)} full war report(s) • ${fmt(cached.payoutSnapshot.partialWars)} war(s) using date-filtered attack logs. ${cached.payoutSnapshot.unrelatedRankedHits ? `${fmt(cached.payoutSnapshot.unrelatedRankedHits)} unmatched flagged hit(s) had a different known opponent from every log-based war and were not added to the payout. ` : ''}Wars counted below are wars with at least one qualifying hit. Only members meeting all enabled filters are shown. ${result.payPerWar?'Each member receives one payout share per distinct war with at least one qualifying hit within the scan. Member-wars are the sum of each eligible member’s war count, not unique faction wars.':'Their full scan hit totals are used.'} Former members are subject to the same requirements. ${!result.requireParticipation&&!result.requireTenure?'Both filters off preserves zero-hit members at $0. ':'Excluded members and their hits receive no allocation. Unknown membership data is excluded; recorded historical estimates may be incomplete. '} Whole-dollar rounding distributes the exact entered amount. No payments are sent.</div>
+            <div class="bftd-fws-note" style="margin-top:8px">${fmt(cached.payoutSnapshot.fullWars)} full war report(s) • ${fmt(cached.payoutSnapshot.partialWars)} war(s) using date-filtered attack logs. ${cached.payoutSnapshot.unrelatedRankedHits ? `${fmt(cached.payoutSnapshot.unrelatedRankedHits)} unmatched flagged hit(s) had a different known opponent from every log-based war and were not added to the payout. ` : ''}Wars counted below are wars with at least one qualifying hit. Only players on the faction roster at calculation time who meet the enabled filters are shown. ${result.payPerWar?'Each member receives one payout share per distinct war with at least one qualifying hit within the scan. Member-wars are the sum of each eligible member’s war count, not unique faction wars.':'Their full scan hit totals are used.'} ${!result.requireParticipation&&!result.requireTenure?'Both filters off preserves zero-hit members at $0. ':'Excluded members and their hits receive no allocation. Unknown membership data is excluded; recorded historical estimates may be incomplete. '} Whole-dollar rounding distributes the exact entered amount. No payments are sent.</div>
         </div>
         <div class="bftd-fws-card"><div class="bftd-fws-row wrap"><button id="bftd-fws-open-payment-wizard" class="bftd-fws-btn" type="button">OPEN PAYMENT WIZARD</button><button id="bftd-fws-open-bonus-newsletter" class="bftd-fws-btn secondary" type="button">NEWSLETTER</button></div><div class="bftd-fws-note" style="margin-top:6px">Opens Torn faction controls in this tab. Only positive payouts are copied; payments remain manual.</div><div id="bftd-fws-payment-launch-error" class="bftd-fws-error" hidden></div></div>
         ${result.rows.map(row=>`<div class="bftd-fws-card">
-            <div class="bftd-fws-row wrap" style="margin-bottom:8px"><div class="bftd-fws-grow"><div class="bftd-fws-member-name">${esc(row.name)} [${esc(row.id)}]</div>${row.current?'':'<div class="bftd-fws-note">Not on scanned current roster</div>'}</div></div>
+            <div class="bftd-fws-row wrap" style="margin-bottom:8px"><div class="bftd-fws-grow"><div class="bftd-fws-member-name">${esc(row.name)} [${esc(row.id)}]</div></div></div>
             <div class="bftd-fws-grid">${stat('WAR HITS',fmt(row.hits))}${stat('WARS WITH WAR HITS (PAYOUT SCAN)',fmt(row.wars))}${stat('HIGHEST HITS IN 1 WAR',fmt(row.highest))}${stat('MEMBER PAYOUT',money(row.pay))}${result.requireParticipation?stat('WARS MEMBER WAS IN FACTION',row.eligibility.warsInFaction)+stat('WARS WITH WAR HITS (MEMBER STATS)',row.eligibility.warsWithWarHits)+stat(`REQUIRED WARS (${result.participationPercent}% ROUNDED DOWN)`,row.eligibility.requiredWars):''}${result.requireTenure?stat('DAYS IN FACTION (RECORDED)',String(row.eligibility.tenureDays)+(row.eligibility.tenureUncertain?'*':'')):''}</div>
         </div>`).join('')}`;
         body.querySelector('#bftd-fws-open-bonus-newsletter')?.addEventListener('click',()=>{
@@ -4232,7 +4262,7 @@
     function openBonusCalculatorHelp() {
         const existing=document.getElementById('bftd-fws-bonus-help');if(existing){bringPanelFront(existing);return;}
         const panel=panelShell('bftd-fws-bonus-help','End Of Year Bonus Calculator — Help','How to calculate, publish and pay');
-        panel.querySelector('.bftd-fws-body').innerHTML=`<div class="bftd-fws-card"><strong>1. Prepare your scan</strong><p>Choose the rolling scan or Custom Start/End dates for the bonus period and run the scan. Enable Detailed War Data for wars crossing either scan boundary, active wars, or wars lacking complete reports. Complete wars use verified reports; boundary wars use date-filtered attack logs. Chain data is not required. Load a payout-ready saved scan to reuse existing data. If a scan lacks verified data, follow the displayed error and rerun it.</p></div><div class="bftd-fws-card"><strong>2. Enter the total bonus amount</strong><p>Enter the entire amount to distribute, not the amount per member or per hit. Commas are inserted automatically. Shortcuts work in upper or lower case: 100k = 100,000; 100m = 100,000,000; 1b = 1,000,000,000; 1.5b = 1,500,000,000; 1t = 1,000,000,000,000. Use a positive whole-dollar amount up to $9,007,199,254,740,991.</p><p><b>Pay Per War:</b> Off by default (pay per hit). Tick this box to split by WARS WITH WAR HITS from the verified, date-filtered payout scan. Each distinct war with at least one qualifying hit counts once per member, regardless of how many hits they made in that war. A boundary war only counts if the member made a qualifying hit inside the scan dates. Both eligibility dropdowns still apply unchanged.</p></div><div class="bftd-fws-card"><strong>3. Choose optional eligibility requirements</strong><p><b>Min. War Participation:</b> None or 10–100% in 10% steps. Required wars = floor(WARS MEMBER WAS IN FACTION × percentage ÷ 100). Compare with WARS WITH WAR HITS in the member's scan stats. For 11 membership wars at 30%, 3 wars with hits qualify; 2 do not. The required number rounds down, so short memberships may require zero wars.</p><p><b>Min. Faction Membership:</b> None or 1–12 months. Each month is 30 cumulative recorded faction days. Three months = 90 days. Prior membership stints count; days away do not. Uses the membership record at the scan's reference time, not today's roster alone. Historical records can be incomplete; unknown required stats do not qualify.</p><p>Both default to None. If both are selected, members must satisfy both. Members who fail are excluded with all their hits; members who qualify receive credit for ALL their qualifying war hits or distinct wars with hits in the scan, depending on the payout method. Former members can qualify too.</p></div><div class="bftd-fws-card"><strong>4. Calculate and review</strong><p>Press CALCULATE. With Pay Per War off: bonus = total payout × member's eligible war hits ÷ total eligible war hits. With it on: bonus = total payout × member's wars with qualifying hits ÷ sum of all eligible members' wars with qualifying hits. For example, $100m split between members with 6 and 4 qualifying wars pays $60m and $40m, regardless of their total hits. Whole-dollar rounding distributes the exact entered amount using largest remainders. Example: $100m shared across 500 eligible hits gives approximately $200,000 per hit; 100 hits earns $20m. Zero-hit members receive $0. If no eligible hits remain, lower or remove the filters. The member search does not affect payout eligibility.</p><p>Check total payout, eligible hits, exclusions and each member's card (hits, wars with hits, highest hits in one war and payout). Recalculate after changing the amount, filters or payout method. No money is sent by calculating.</p></div><div class="bftd-fws-card"><strong>5. Create the newsletter</strong><p>Click NEWSLETTER in the payout results. Choose a colour theme (or Custom), one of the three layouts and optional member card stats. Review the live preview and character count. Copy Raw HTML Code, paste it into Torn's newsletter/message HTML source editor, review it and manually send. The 65,535-character limit is enforced before copying. All result members are retained; reduce optional stats or split a long newsletter manually.</p></div><div class="bftd-fws-card"><strong>6. Pay the members</strong><p>Click OPEN PAYMENT WIZARD to open Torn's faction controls in the same tab. Select Add To Balance manually. Accept the warning, start payments, and use COPY MEMBER + ID and COPY AMOUNT to copy and attempt autofill. Check the recipient and amount, manually submit and confirm in Torn, then go to the next member. The wizard cannot verify payment completion. Never pay twice; former members may need a separate manual payment. Only positive payouts appear in the wizard.</p></div>`;
+        panel.querySelector('.bftd-fws-body').innerHTML=`<div class="bftd-fws-card"><strong>1. Prepare your scan</strong><p>Choose the rolling scan or Custom Start/End dates for the bonus period and run the scan. Enable Detailed War Data for wars crossing either scan boundary, active wars, or wars lacking complete reports. Complete wars use verified reports; boundary wars use date-filtered attack logs. Chain data is not required. Load a payout-ready saved scan to reuse existing data. If a scan lacks verified data, follow the displayed error and rerun it.</p></div><div class="bftd-fws-card"><strong>2. Enter the total bonus amount</strong><p>Enter the entire amount to distribute, not the amount per member or per hit. Commas are inserted automatically. Shortcuts work in upper or lower case: 100k = 100,000; 100m = 100,000,000; 1b = 1,000,000,000; 1.5b = 1,500,000,000; 1t = 1,000,000,000,000. Use a positive whole-dollar amount up to $9,007,199,254,740,991.</p><p><b>Pay Per War:</b> Off by default (pay per hit). Tick this box to split by WARS WITH WAR HITS from the verified, date-filtered payout scan. Each distinct war with at least one qualifying hit counts once per member, regardless of how many hits they made in that war. A boundary war only counts if the member made a qualifying hit inside the scan dates. Both eligibility dropdowns still apply unchanged.</p></div><div class="bftd-fws-card"><strong>3. Choose optional eligibility requirements</strong><p><b>Min. War Participation:</b> None or 10–100% in 10% steps. Required wars = floor(WARS MEMBER WAS IN FACTION × percentage ÷ 100). Compare with WARS WITH WAR HITS in the member's scan stats. For 11 membership wars at 30%, 3 wars with hits qualify; 2 do not. The required number rounds down, so short memberships may require zero wars.</p><p><b>Min. Faction Membership:</b> None or 1–12 months. Each month is 30 cumulative recorded faction days. Three months = 90 days. Prior membership stints count; days away do not. Uses the membership record at the scan's reference time, not today's roster alone. Historical records can be incomplete; unknown required stats do not qualify.</p><p>Both default to None. If both are selected, members must satisfy both. Members who fail are excluded with all their hits; members who qualify receive credit for ALL their qualifying war hits or distinct wars with hits in the scan, depending on the payout method.</p></div><div class="bftd-fws-card"><strong>4. Calculate and review</strong><p>Press CALCULATE to refresh Torn’s faction roster and split the payout among current eligible members. With Pay Per War off: bonus = total payout × member's eligible war hits ÷ total eligible war hits. With it on: bonus = total payout × member's wars with qualifying hits ÷ sum of all eligible members' wars with qualifying hits. For example, $100m split between members with 6 and 4 qualifying wars pays $60m and $40m, regardless of their total hits. Whole-dollar rounding distributes the exact entered amount using largest remainders. Example: $100m shared across 500 eligible hits gives approximately $200,000 per hit; 100 hits earns $20m. Zero-hit members receive $0. The calculation requires at least one current member with qualifying ranked-war hits who meets the selected filters. The member search does not affect payout eligibility.</p><p>Check total payout, eligible hits, exclusions and each member's card (hits, wars with hits, highest hits in one war and payout). Recalculate after changing the amount, filters or payout method. No money is sent by calculating.</p></div><div class="bftd-fws-card"><strong>5. Create the newsletter</strong><p>Click NEWSLETTER in the payout results. Choose a colour theme (or Custom), one of the three layouts and optional member card stats. Review the live preview and character count. Copy Raw HTML Code, paste it into Torn's newsletter/message HTML source editor, review it and manually send. The 65,535-character limit is enforced before copying. All result members are retained; reduce optional stats or split a long newsletter manually.</p></div><div class="bftd-fws-card"><strong>6. Pay the members</strong><p>Click OPEN PAYMENT WIZARD to open Torn's faction controls in the same tab. Select Add To Balance manually. Accept the warning, start payments, and use COPY MEMBER + ID and COPY AMOUNT to copy and attempt autofill. Check the recipient and amount, manually submit and confirm in Torn, then go to the next member. The wizard cannot verify payment completion. Never pay twice. Recalculate if the faction roster changes before you start payments. Only positive payouts appear in the wizard.</p></div>`;
     }
 
     // A tab-local, manual copy wizard. No Torn payment action is automated.
@@ -4243,7 +4273,7 @@
         return u.origin === 'https://www.torn.com' && u.pathname === '/factions.php' && u.searchParams.get('step') === 'your' && /^#\/?tab=controls(?:[&/]|$)/.test(u.hash);
     }
     function makePaymentWizard(cached,result,faction) {
-        const rows = result.rows.filter(row=>row.pay>0n).map(row=>({id:row.id,name:String(row.name || `Player ${row.id}`),pay:String(row.pay),hits:row.hits,wars:row.wars,current:!!row.current}));
+        const rows = result.rows.filter(row=>row.pay>0n).map(row=>({id:row.id,name:String(row.name || `Player ${row.id}`),pay:String(row.pay),hits:row.hits,wars:row.wars,current:true}));
         const data = {version:1,createdAt:Date.now(),factionId:Number(faction?.id),factionName:String(faction?.name || 'Faction'),from:cached.range.from,to:cached.range.to,amount:String(result.amount),minimumWars:0,payPerWar:result.payPerWar,participationPercent:result.participationPercent,tenureMonths:result.tenureMonths,rows,accepted:false,index:-1,copied:{}};
         validatePaymentWizard(data);
         return data;
@@ -4671,7 +4701,7 @@
             const button=(action,label,extra='')=>`<button type="button" class="bftd-fws-btn ${extra}" data-wizard-action="${action}">${label}</button>`;
             const status='<div class="bftd-fws-note" data-wizard-status role="status" style="margin-top:8px"></div>';
             if(data.index===-1) {
-                body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card ${data.accepted?'':'fh-wizard-warning'}"><div style="font-weight:800;color:var(--bftd-text);margin-bottom:8px">PAYMENT WARNING</div><div class="bftd-fws-note">Before every payment, manually check Torn faction controls are set to Add To Balance, not Give money. Verify the faction, recipient ID and amount in Torn before each payment. This wizard copies and attempts to fill visible payment fields. You must manually submit and confirm every payment in Torn. The wizard cannot detect whether money was sent. Do not pay the same recipient twice. Former members may not be payable through faction controls; check them separately. Only positive payouts are included.</div></div><div class="bftd-fws-row wrap">${data.accepted?'<button class="bftd-fws-btn secondary" disabled>WARNING ACCEPTED</button>':button('accept','ACCEPT WARNING','fh-wizard-attention')}${data.accepted?button('start','START PAYMENTS','fh-wizard-attention'):'<button class="bftd-fws-btn" disabled>START PAYMENTS</button>'}</div>${status}`;
+                body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card ${data.accepted?'':'fh-wizard-warning'}"><div style="font-weight:800;color:var(--bftd-text);margin-bottom:8px">PAYMENT WARNING</div><div class="bftd-fws-note">Before every payment, manually check Torn faction controls are set to Add To Balance, not Give money. Verify the faction, recipient ID and amount in Torn before each payment. This wizard copies and attempts to fill visible payment fields. You must manually submit and confirm every payment in Torn. The wizard cannot detect whether money was sent. Do not pay the same recipient twice. Check that each recipient is still in your faction before paying. Only positive payouts are included.</div></div><div class="bftd-fws-row wrap">${data.accepted?'<button class="bftd-fws-btn secondary" disabled>WARNING ACCEPTED</button>':button('accept','ACCEPT WARNING','fh-wizard-attention')}${data.accepted?button('start','START PAYMENTS','fh-wizard-attention'):'<button class="bftd-fws-btn" disabled>START PAYMENTS</button>'}</div>${status}`;
             } else if(data.index===data.rows.length) {
                 body.innerHTML=`<div class="bftd-fws-card">${info}</div><div class="bftd-fws-card"><div style="font-weight:800;margin-bottom:8px">PAYMENT LIST COMPLETE</div><div class="bftd-fws-note">You reached the end of the list. This does not verify that any payments were sent. Check Torn's payment records before closing.</div></div><div class="bftd-fws-row wrap">${button('back','BACK','secondary')}${button('close','CLOSE')}</div>${status}`;
             } else {
